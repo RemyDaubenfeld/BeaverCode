@@ -51,6 +51,19 @@ export interface BenchmarkRunRequest {
   options?: BenchmarkRunOptions
   // tests propres à chaque modèle (relance des tests ratés d'un run) : remplace models/testIds
   plan?: Record<string, string[]>
+  // reprendre le run mis en pause (.data/paused-run.json) : plan, réglages et juge viennent de ce fichier
+  resume?: boolean
+}
+
+// Run mis en pause : les tests qui restaient à passer, avec les réglages et le juge du run d'origine
+export interface PausedRun {
+  plan: Record<string, string[]>
+  options?: BenchmarkRunOptions
+  judgeModel: string | null
+  paused_at: string
+  run_id: string
+  remaining: number
+  total: number
 }
 
 export interface BenchmarkTestResult {

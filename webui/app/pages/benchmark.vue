@@ -9,23 +9,32 @@
         Tests
       </button>
       <button
-        @click="tab = 'resultats'"
+        @click="tab = 'comparatif'"
         class="px-4 py-2.5 text-sm font-mono -mb-0.5 cursor-pointer rounded-t-bc border-2 border-b-0"
-        :class="tab === 'resultats' ? 'border-bc-border-strong bg-bc-bg text-bc-orange-light relative top-0.5' : 'border-transparent text-bc-text-secondary hover:text-bc-text-primary'"
+        :class="tab === 'comparatif' ? 'border-bc-border-strong bg-bc-bg text-bc-orange-light relative top-0.5' : 'border-transparent text-bc-text-secondary hover:text-bc-text-primary'"
       >
-        Résultats
+        Comparatif
+      </button>
+      <button
+        @click="tab = 'runs'"
+        class="px-4 py-2.5 text-sm font-mono -mb-0.5 cursor-pointer rounded-t-bc border-2 border-b-0"
+        :class="tab === 'runs' ? 'border-bc-border-strong bg-bc-bg text-bc-orange-light relative top-0.5' : 'border-transparent text-bc-text-secondary hover:text-bc-text-primary'"
+      >
+        Runs
       </button>
     </div>
 
     <BenchmarkRunner v-if="tab === 'tests'" />
-    <BenchmarkResultsView v-else />
+    <BenchmarkComparisonView v-else-if="tab === 'comparatif'" />
+    <BenchmarkRunsView v-else />
   </div>
 </template>
 
 <script setup>
 import { ref } from 'vue'
 import BenchmarkRunner from '~/components/BenchmarkRunner.vue'
-import BenchmarkResultsView from '~/components/BenchmarkResultsView.vue'
+import BenchmarkComparisonView from '~/components/BenchmarkComparisonView.vue'
+import BenchmarkRunsView from '~/components/BenchmarkRunsView.vue'
 
 const tab = ref('tests')
 </script>

@@ -1,33 +1,5 @@
 <template>
   <div>
-    <!-- Historique des runs -->
-    <section class="mb-8">
-      <h2 class="font-display text-sm font-semibold uppercase tracking-wide text-bc-text-secondary mb-2">Runs enregistrés</h2>
-
-      <p v-if="loadingRuns" class="text-sm text-bc-text-secondary">Chargement…</p>
-      <p v-else-if="runsError" class="text-sm text-bc-danger">{{ runsError }}</p>
-      <p v-else-if="runs.length === 0" class="text-sm text-bc-text-secondary">Aucun run enregistré pour l'instant — lance un benchmark depuis l'onglet Tests.</p>
-
-      <div v-else class="max-h-[30vh] overflow-y-auto rounded-bc border-2 border-bc-border-strong bg-bc-surface shadow-bc-hard divide-y divide-bc-border">
-        <div v-for="run in runs" :key="run.id" class="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-          <div class="min-w-0">
-            <span class="text-bc-text-primary">{{ formatDate(run.generated_at) }}</span>
-            <span class="ml-2 text-xs text-bc-text-secondary font-mono">
-              {{ run.models.length }} modèle{{ run.models.length > 1 ? 's' : '' }} — {{ run.models.map((m) => m.name).join(', ') }}
-            </span>
-          </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <button @click="viewingRunId = run.id" title="Voir les résultats" class="p-1.5 rounded-md text-bc-text-secondary hover:text-bc-text-primary hover:bg-bc-surface-alt cursor-pointer">
-              <EyeIcon class="w-4 h-4" />
-            </button>
-            <button @click="removeRun(run.id)" :disabled="deletingId === run.id" title="Supprimer le fichier" class="p-1.5 rounded-md text-bc-danger/80 hover:text-bc-danger hover:bg-bc-surface-alt disabled:opacity-40 cursor-pointer">
-              <TrashIcon class="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
-      <p v-if="deleteError" class="mt-2 text-sm text-bc-danger">{{ deleteError }}</p>
-    </section>
 
     <!-- Comparatif -->
     <section>
@@ -101,8 +73,37 @@
         </div>
       </div>
 
-      <div v-if="comparison.length > 0" class="mb-3">
-        <div class="relative max-w-xs">
+      <!-- Suggestions par usage (voir useModelSuggestions.js) : modèles installés seulement -->
+      <div v-if="comparison.length > 0 && modelList" class="mb-5">
+        <h3 class="font-display text-xs font-medium uppercase tracking-wide text-bc-text-secondary mb-2">Suggestions par usage</h3>
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2">
+          <div v-for="s in suggestions" :key="s.usage.id" class="rounded-bc border-2 border-bc-border-strong bg-bc-surface px-3 py-2 shadow-bc-hard-sm">
+            <div class="font-display flex items-center gap-1.5 text-sm font-semibold text-bc-text-primary mb-1">
+              <component :is="s.usage.icon" class="w-4 h-4 shrink-0 text-bc-orange" />
+              {{ s.usage.label }}
+            </div>
+            <p v-if="!s.picks.length" class="text-xs text-bc-text-secondary">
+              Aucun modèle installé n'a été testé pour cet usage<template v-if="s.tooSlow"> ({{ s.tooSlow }} écarté{{ s.tooSlow > 1 ? 's' : '' }}, trop lent{{ s.tooSlow > 1 ? 's' : '' }})</template>.
+            </p>
+            <ul v-else class="space-y-1">
+              <li v-for="p in s.picks" :key="p.model" class="text-xs">
+                <span class="block truncate font-mono text-bc-text-primary" :title="p.model">{{ p.model }}</span>
+                <span class="block whitespace-nowrap font-mono text-bc-text-secondary">
+                  <span v-if="p.score != null" :class="scoreColorClass(p.score)" class="font-medium">{{ p.score.toFixed(1) }}</span>
+                  <template v-if="p.tps != null"> · {{ p.tps }} tok/s</template>
+                  · {{ formatGo(p.size) }}
+                </span>
+              </li>
+            </ul>
+            <p class="mt-1 text-[11px] leading-snug text-bc-text-secondary" :title="usageTitle(s)">
+              {{ weightsText(s.usage, categoryLabels) }}<template v-if="s.picks.length > 1"> — résultats proches</template>
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="comparison.length > 0" class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div class="relative w-full max-w-xs">
           <MagnifyingGlassIcon class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-bc-text-muted" />
           <input
             v-model="modelSearch"
@@ -111,6 +112,10 @@
             class="w-full pl-8 pr-2 py-1.5 text-sm rounded-bc border-2 border-bc-border-strong bg-bc-surface text-bc-text-primary placeholder:text-bc-text-muted focus:outline-none focus:border-bc-orange"
           />
         </div>
+        <label v-if="uninstalledCount" class="flex items-center gap-1.5 text-xs text-bc-text-secondary cursor-pointer select-none">
+          <input v-model="showUninstalled" type="checkbox" class="accent-bc-orange" />
+          Afficher les modèles désinstallés ({{ uninstalledCount }})
+        </label>
       </div>
 
       <div v-if="comparisonMode === 'capability' && allCapabilityGroups.length > 1" class="flex items-center gap-1.5 flex-wrap mb-3">
@@ -166,7 +171,10 @@
       <div v-if="comparisonMode === 'global'" class="space-y-3">
         <div v-for="m in filteredComparison" :key="m.model" class="rounded-bc border border-bc-border bg-bc-surface-alt px-3 py-2">
           <div class="flex items-center justify-between text-sm mb-1.5">
-            <span class="font-mono text-bc-text-primary">{{ m.model }}</span>
+            <span class="flex min-w-0 items-center gap-2">
+              <span class="font-mono text-bc-text-primary truncate">{{ m.model }}</span>
+              <span v-if="!isInstalled(m.model)" class="shrink-0 rounded-bc border border-bc-border px-1.5 text-[11px] text-bc-text-secondary" title="Supprimé d'Ollama : résultats gardés pour l'historique, plus de tests possibles">désinstallé</span>
+            </span>
             <span class="flex items-center gap-2">
               <span :class="scoreColorClass(m.avg_score)" class="text-xs font-medium">
                 {{ m.avg_score }}/5 — {{ m.verdict }}
@@ -226,6 +234,7 @@
                     :title="entry.rank === 1 ? `Meilleur modèle en ${group.label}` : `${entry.rank}e en ${group.label}`"
                   >#{{ entry.rank }}</span>
                   <span class="truncate font-mono text-bc-text-secondary" :title="entry.model">{{ entry.model }}</span>
+                  <span v-if="!isInstalled(entry.model)" class="shrink-0 rounded-bc border border-bc-border px-1.5 text-[11px] text-bc-text-secondary">désinstallé</span>
                 </span>
                 <span class="shrink-0 whitespace-nowrap flex items-center gap-1.5">
                   <span :class="scoreColorClass(entry.avgScore)" class="font-medium">{{ entry.avgScore.toFixed(1) }}/5</span>
@@ -250,7 +259,6 @@
       </div>
     </section>
 
-    <BenchmarkRunViewModal v-if="viewingRunId" :id="viewingRunId" @close="viewingRunId = null" />
     <BenchmarkModelTestsModal
       v-if="viewingTestsData"
       :model="viewingTestsData.model"
@@ -265,22 +273,16 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
-import { EyeIcon, TrashIcon, ListBulletIcon, MagnifyingGlassIcon, PlusCircleIcon } from '@heroicons/vue/24/outline'
-import BenchmarkRunViewModal from './BenchmarkRunViewModal.vue'
+import { TrashIcon, ListBulletIcon, MagnifyingGlassIcon, PlusCircleIcon } from '@heroicons/vue/24/outline'
 import BenchmarkModelTestsModal from './BenchmarkModelTestsModal.vue'
 import BenchmarkPowerWarning from './BenchmarkPowerWarning.vue'
+import { computeSuggestions, weightsText } from '~/composables/useModelSuggestions'
 
 const { scoreColorClass, formatDuration, formatRunOptions } = useBenchmarkFormat()
 const { categoryCapability, categoryLabels, categoryIcons, knownCategories, capabilityGroupLabels, capabilityOrder, capabilityGroupIcons, defaultCategoryIcon, requiredCapabilities } = useTestCategories()
 const { modelList } = useModels()
 const { running, runBenchmark } = useBenchmarkRun()
 
-const runs = ref([])
-const loadingRuns = ref(true)
-const runsError = ref('')
-const deletingId = ref(null)
-const deleteError = ref('')
-const viewingRunId = ref(null)
 const viewingTestsModel = ref(null)
 const viewingTestsData = computed(() => comparison.value.find((m) => m.model === viewingTestsModel.value) ?? null)
 
@@ -293,19 +295,21 @@ const subcategoryFilter = ref(null)
 // une sous-catégorie n'a de sens que dans sa capacité : on la remet à zéro quand la capacité change
 watch(capabilityFilter, () => { subcategoryFilter.value = null })
 const modelSearch = ref('')
+// modèles supprimés d'Ollama : gardés au comparatif pour l'historique, masqués par défaut
+const showUninstalled = ref(false)
+const isInstalled = (name) => !modelList.value || modelList.value.some((m) => m.name === name)
+const uninstalledCount = computed(() => comparison.value.filter((m) => !isInstalled(m.model)).length)
+
+const suggestions = computed(() => computeSuggestions(comparison.value, modelList.value))
+const formatGo = (bytes) => `${(bytes / 1e9).toFixed(1)} Go`
+function usageTitle(s) {
+  const parts = [`${s.candidates} modèle${s.candidates > 1 ? 's' : ''} installé${s.candidates > 1 ? 's' : ''} classé${s.candidates > 1 ? 's' : ''}`]
+  if (s.usage.minTps) parts.push(`vitesse minimale ${s.usage.minTps} tok/s${s.tooSlow ? ` (${s.tooSlow} trop lent${s.tooSlow > 1 ? 's' : ''})` : ''}`)
+  if (s.picks.some((p) => p.partial)) parts.push('certaines catégories de cet usage manquent à un modèle proposé')
+  return parts.join(' · ')
+}
 const deletingModel = ref(null)
 
-async function loadRuns() {
-  loadingRuns.value = true
-  runsError.value = ''
-  try {
-    runs.value = await $fetch('/api/benchmark/results')
-  } catch (e) {
-    runsError.value = e.data?.statusMessage ?? 'Erreur lors du chargement des runs'
-  } finally {
-    loadingRuns.value = false
-  }
-}
 
 async function loadComparison() {
   loadingComparison.value = true
@@ -320,17 +324,13 @@ async function loadComparison() {
 }
 
 onMounted(() => {
-  loadRuns()
   loadComparison()
   loadManifest()
 })
 
-// fin d'un benchmark (lancé d'ici ou de l'onglet Tests) : les runs et le comparatif ont changé
+// fin d'un benchmark (lancé d'ici ou de l'onglet Tests) : le comparatif a changé
 watch(running, (now, before) => {
-  if (before && !now) {
-    loadRuns()
-    loadComparison()
-  }
+  if (before && !now) loadComparison()
 })
 
 // --- Compléter les tests manquants
@@ -431,8 +431,8 @@ watch(completionPlan, (plan) => {
 
 const filteredComparison = computed(() => {
   const q = modelSearch.value.trim().toLowerCase()
-  if (!q) return comparison.value
-  return comparison.value.filter((m) => m.model.toLowerCase().includes(q))
+  return comparison.value.filter((m) =>
+    (showUninstalled.value || isInstalled(m.model)) && (!q || m.model.toLowerCase().includes(q)))
 })
 
 async function removeModelFromComparison(model) {
@@ -450,25 +450,7 @@ async function removeModelFromComparison(model) {
   }
 }
 
-async function removeRun(id) {
-  if (!confirm('Supprimer ce fichier de résultats ?')) return
-  deletingId.value = id
-  deleteError.value = ''
-  try {
-    await $fetch(`/api/benchmark/results/${id}`, { method: 'DELETE' })
-    await loadRuns()
-    await loadComparison()
-  } catch (e) {
-    deleteError.value = e.data?.statusMessage ?? 'Erreur lors de la suppression'
-  } finally {
-    deletingId.value = null
-  }
-}
 
-function formatDate(iso) {
-  if (!iso) return ''
-  return new Date(iso).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })
-}
 
 function scoreBarBg(score) {
   const map = { 1: 'bg-bc-danger', 2: 'bg-bc-orange', 3: 'bg-bc-warning', 4: 'bg-bc-green', 5: 'bg-bc-green-dark' }

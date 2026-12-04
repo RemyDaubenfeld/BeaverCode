@@ -137,7 +137,7 @@ export const defaultCategoryIcon = QuestionMarkCircleIcon
 // d'une catégorie, vérifiées via `model.capabilities` — renvoyé nativement par
 // `/api/tags` (completion, tools, thinking, vision, embedding, insert, voir
 // ModelList.vue). Partagé entre BenchmarkRunner (sélection des tests) et
-// BenchmarkResultsView (« Compléter les tests manquants »). Différent de categoryCapability (qui ne sert qu'au
+// BenchmarkComparisonView (« Compléter les tests manquants »). Différent de categoryCapability (qui ne sert qu'au
 // regroupement visuel), même si les deux coïncident aujourd'hui : "reasoning"
 // (énigmes en texte normal) ne demande que "completion" et est affiché sous
 // Complétion. Sans ce garde-fou basé sur les vraies capacités, un modèle
