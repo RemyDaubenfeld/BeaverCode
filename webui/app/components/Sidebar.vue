@@ -89,13 +89,14 @@
 </template>
 
 <script setup>
-import { HomeIcon, ChartBarIcon, ChatBubbleLeftRightIcon, CircleStackIcon, ExclamationCircleIcon, WrenchScrewdriverIcon } from '@heroicons/vue/24/outline'
+import { HomeIcon, ChartBarIcon, ChatBubbleLeftRightIcon, CircleStackIcon, ExclamationCircleIcon, WrenchScrewdriverIcon, ServerIcon } from '@heroicons/vue/24/outline'
 
 const navigation = [
   { name: 'WebUI', href: '/webui', icon: ChatBubbleLeftRightIcon },
   { name: 'Modèles', href: '/models', icon: CircleStackIcon },
   { name: 'Benchmark', href: '/benchmark', icon: ChartBarIcon },
   { name: 'Paramètrage', href: '/settings', icon: WrenchScrewdriverIcon},
+  { name: 'MCP', href: '/mcp', icon: ServerIcon},
   { name: 'Logs', href: '/logs', icon: ExclamationCircleIcon }
 ]
 

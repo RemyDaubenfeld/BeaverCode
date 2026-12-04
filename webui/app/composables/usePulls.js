@@ -15,6 +15,9 @@ const PULL_ERROR_HINTS = [
   [/sharded GGUF/i, "fichier découpé en plusieurs morceaux : Ollama ne sait pas encore les télécharger depuis HuggingFace"],
   [/not GGUF or is not compatible/i, "ce dépôt ne contient pas de modèle GGUF utilisable par llama.cpp"],
   [/rate limit/i, "HuggingFace limite temporairement les requêtes depuis ta connexion : réessayer dans quelques minutes"],
+  // vu le 04/12 (modèle de 36 Go, 37 morceaux de 1 Go) : 64 coupures en 56 min, puis un morceau a épuisé ses
+  // essais. Ollama garde ce qui est déjà téléchargé (fichier « -partial ») : relancer reprend où il s'était arrêté
+  [/max retries exceeded|unexpected EOF|connection reset/i, "la connexion au serveur de téléchargement a été coupée trop de fois : relancer le téléchargement, il reprend là où il s'était arrêté"],
 ]
 
 function explainPullError(message) {

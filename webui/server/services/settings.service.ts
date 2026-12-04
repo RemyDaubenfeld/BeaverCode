@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 // locaux, propres à chaque machine). Un réglage à null = valeur par défaut :
 // - ollama_url        : http://localhost:11434
 // - default_judge     : DEFAULT_JUDGE de benchmark_tool/lib/config.py (benchmark-judge:latest)
+// - default_chat_model : modèle d'une nouvelle conversation (page WebUI) ; vide = modèle chargé, sinon le premier
 // - benchmark_options : DEFAULT_TEMPERATURE / NUM_CTX / NUM_PREDICT de lib/config.py
 //
 // Lu une fois puis gardé en mémoire : getOllamaUrl() est appelé à chaque requête vers Ollama (plusieurs
@@ -27,10 +28,11 @@ export interface BenchmarkOptionsSetting {
 export interface WebUiSettings {
   ollama_url: string | null
   default_judge: string | null
+  default_chat_model?: string | null
   benchmark_options: BenchmarkOptionsSetting | null
 }
 
-const EMPTY: WebUiSettings = { ollama_url: null, default_judge: null, benchmark_options: null };
+const EMPTY: WebUiSettings = { ollama_url: null, default_judge: null, default_chat_model: null, benchmark_options: null };
 
 let current: WebUiSettings | null = null;
 
@@ -86,6 +88,12 @@ export function validateSettings(body: unknown): WebUiSettings {
     judge = b.default_judge as string;
   }
 
+  let chatModel: string | null = null;
+  if (b.default_chat_model != null && b.default_chat_model !== '') {
+    if (typeof b.default_chat_model !== 'string' || !/^[\w.:/-]+$/.test(b.default_chat_model)) fail('Nom de modèle de chat invalide');
+    chatModel = b.default_chat_model as string;
+  }
+
   let options: BenchmarkOptionsSetting | null = null;
   if (b.benchmark_options != null) {
     const o = b.benchmark_options as Record<string, unknown>;
@@ -98,5 +106,5 @@ export function validateSettings(body: unknown): WebUiSettings {
       ...(o.seed !== undefined ? { seed: o.seed as number | null } : {}) };
   }
 
-  return { ollama_url: ollamaUrl, default_judge: judge, benchmark_options: options };
+  return { ollama_url: ollamaUrl, default_judge: judge, default_chat_model: chatModel, benchmark_options: options };
 }

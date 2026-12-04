@@ -158,17 +158,28 @@ const settings = ref(null)
 const scroller = ref(null)
 const input = ref(null)
 
-onMounted(() => {
+// modèle de chat par défaut (Paramétrage) ; undefined = pas encore lu
+const defaultChatModel = ref(undefined)
+
+onMounted(async () => {
   loadConversations()
   if (!conversation.value) newConversation()
+  try {
+    defaultChatModel.value = (await $fetch('/api/settings')).settings.default_chat_model ?? null
+  } catch {
+    defaultChatModel.value = null
+  }
 })
 
-// pas encore de modèle choisi : le modèle chargé en mémoire s'il y en a un (réponse immédiate), sinon le premier
-watch([modelList, conversation], () => {
+// pas encore de modèle choisi : le modèle par défaut de Paramétrage s'il est installé, sinon le modèle chargé en
+// mémoire (réponse immédiate), sinon le premier. On attend la lecture des réglages pour ne pas choisir trop tôt.
+watch([modelList, conversation, defaultChatModel], () => {
   const c = conversation.value
-  if (!c || c.model || !modelList.value?.length) return
+  if (!c || c.model || !modelList.value?.length || defaultChatModel.value === undefined) return
   const chat = modelList.value.filter((m) => m.capabilities?.includes('completion'))
-  c.model = chat.find((m) => m.name === modelName.value)?.name ?? chat[0]?.name ?? null
+  c.model = chat.find((m) => m.name === defaultChatModel.value)?.name
+    ?? chat.find((m) => m.name === modelName.value)?.name
+    ?? chat[0]?.name ?? null
 }, { immediate: true })
 
 const canThinkModel = computed(() =>

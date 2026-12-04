@@ -38,6 +38,25 @@
           </p>
         </div>
 
+        <!-- Modèle de chat par défaut -->
+        <div>
+          <label for="set-chat-model" class="block text-sm text-bc-text-secondary mb-1">Modèle de chat par défaut</label>
+          <select
+            id="set-chat-model"
+            v-model="form.default_chat_model"
+            class="w-80 max-w-full px-2 py-1 rounded-bc bg-bc-surface-alt border border-bc-border font-mono text-sm text-bc-text-primary focus:outline-none focus:border-bc-orange"
+          >
+            <option value="">Aucun (modèle déjà chargé, sinon le premier)</option>
+            <option v-for="m in chatModels" :key="m.name" :value="m.name">{{ m.name }}</option>
+          </select>
+          <p v-if="form.default_chat_model && modelList && !chatModels.some((m) => m.name === form.default_chat_model)" class="mt-1 text-xs text-bc-warning">
+            « {{ form.default_chat_model }} » n'est plus installé : la WebUI reprendra le modèle chargé, sinon le premier.
+          </p>
+          <p class="mt-1 text-xs text-bc-text-secondary">
+            Choisi à l'ouverture de la page WebUI. « Nouvelle conversation » garde ensuite le modèle de la conversation en cours ; il reste modifiable dans chaque conversation.
+          </p>
+        </div>
+
         <!-- Juge par défaut -->
         <div>
           <label for="set-judge" class="block text-sm text-bc-text-secondary mb-1">Juge par défaut du benchmark</label>
@@ -203,6 +222,8 @@ const { data: config, pending, error, refresh: refreshConfig } = useFetch('/api/
 const { modelList, refresh: refreshModels } = useModels()
 const { refresh: refreshStatus } = useOllamaStatus()
 const { formatRunOptions } = useBenchmarkFormat()
+// modèles qui savent générer du texte (pas les modèles d'embedding)
+const chatModels = computed(() => (modelList.value ?? []).filter((m) => m.capabilities?.includes('completion')))
 
 // --- Réglages de la WebUI ---------------------------------------------------------------------
 const form = ref(null) // { ollama_url, default_judge, benchmark_options: { temperature, num_ctx, num_predict } }
@@ -217,6 +238,7 @@ async function loadSettings() {
   form.value = {
     ollama_url: settings.ollama_url ?? '',
     default_judge: settings.default_judge ?? '',
+    default_chat_model: settings.default_chat_model ?? '',
     // seed absente (réglages enregistrés avant son ajout) → défaut de lib/config.py
     benchmark_options: { temperature: opts.temperature ?? 0.2, num_ctx: opts.num_ctx ?? 8192, num_predict: opts.num_predict, seed: opts.seed ?? d.benchmark_options?.seed ?? 42 },
   }
@@ -255,6 +277,7 @@ async function save() {
       body: {
         ollama_url: form.value.ollama_url || null,
         default_judge: form.value.default_judge || null,
+        default_chat_model: form.value.default_chat_model || null,
         benchmark_options: customOptions.value
           ? { temperature: modelValue.temperature ? null : o.temperature, num_ctx: modelValue.num_ctx ? null : o.num_ctx, num_predict: o.num_predict,
               seed: modelValue.seed ? null : o.seed }
