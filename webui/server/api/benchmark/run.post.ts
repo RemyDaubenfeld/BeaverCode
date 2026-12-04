@@ -1,4 +1,4 @@
-import { isBenchmarkRunning, runBenchmarkStream } from '../../services/benchmark.service';
+import { clearPausedRun, getPausedRun, isBenchmarkRunning, runBenchmarkStream } from '../../services/benchmark.service';
 import { syncLeaderboardFromRun } from '../../services/results.service';
 import type { BenchmarkRunOptions, BenchmarkRunRequest } from '../../types/benchmark';
 
@@ -42,6 +42,13 @@ function validatePlan(plan: unknown): Record<string, string[]> | undefined {
 export default defineEventHandler(async (event) => {
   const body = await readBody<BenchmarkRunRequest>(event);
 
+  // reprise d'un run en pause : plan, réglages et juge du run d'origine (fichier écrit par le serveur)
+  const paused = body?.resume ? getPausedRun() : null;
+  if (body?.resume) {
+    if (!paused) throw createError({ statusCode: 404, statusMessage: 'Aucun benchmark en pause à reprendre' });
+    Object.assign(body, { plan: paused.plan, options: paused.options, judgeModel: paused.judgeModel });
+  }
+
   const plan = validatePlan(body?.plan);
   if (!plan && !body?.models?.length) {
     throw createError({ statusCode: 400, statusMessage: 'Aucun modèle sélectionné' });
@@ -58,6 +65,9 @@ export default defineEventHandler(async (event) => {
 
   setResponseHeader(event, 'Content-Type', 'application/x-ndjson');
   setResponseHeader(event, 'Cache-Control', 'no-cache');
+
+  // le run repris devient le run suivi : en cas de nouvelle pause, ses propres tests restants seront notés
+  if (paused) clearPausedRun();
 
   const emitter = runBenchmarkStream({
     models: plan ? Object.keys(plan) : body.models,

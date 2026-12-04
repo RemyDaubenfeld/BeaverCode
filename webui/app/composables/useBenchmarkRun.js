@@ -17,6 +17,19 @@ const showResultsModal = ref(false)
 const blockedByOtherRun = ref(false)
 let abortController = null
 
+// Pause / reprise (voir pauseBenchmark() dans benchmark.service.ts) : `pausedRun` = run en pause à reprendre,
+// lu sur le serveur (fichier .data/paused-run.json) — il survit donc à un rechargement de page ou du PC
+const pausedRun = ref(null)
+const pausing = ref(false)
+
+async function loadPausedRun() {
+  try {
+    pausedRun.value = await $fetch('/api/benchmark/paused')
+  } catch {
+    pausedRun.value = null
+  }
+}
+
 // Chronomètre (temps réel, horloge du navigateur) : début du run, puis début/fin de chaque modèle et début du
 // test en cours. Contrairement à modelElapsedSec (somme des durées de génération), il compte TOUT : chargement
 // du modèle, passages du juge, tests plantés. `now` avance chaque seconde pendant le run pour l'affichage.
@@ -129,7 +142,8 @@ function handleEvent(event) {
 }
 
 // `plan` (optionnel) : { modèle: [ids de tests] } — tests propres à chaque modèle, remplace models/testIds
-async function runBenchmark({ models, testIds, judgeModel, options, plan }) {
+// `resume` : reprendre le run en pause — le serveur prend plan, réglages et juge dans son fichier
+async function runBenchmark({ models, testIds, judgeModel, options, plan, resume = false }) {
   if (plan) {
     models = Object.keys(plan)
     testIds = []
@@ -153,7 +167,7 @@ async function runBenchmark({ models, testIds, judgeModel, options, plan }) {
     const response = await fetch('/api/benchmark/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(plan ? { plan, judgeModel, options } : { models, testIds, judgeModel, options }),
+      body: JSON.stringify(resume ? { resume: true } : plan ? { plan, judgeModel, options } : { models, testIds, judgeModel, options }),
       signal: abortController.signal,
     })
     if (!response.ok || !response.body) {
@@ -163,6 +177,7 @@ async function runBenchmark({ models, testIds, judgeModel, options, plan }) {
       throw new Error(detail?.statusMessage || detail?.message || 'Échec du lancement du benchmark')
     }
 
+    if (resume) pausedRun.value = null // le serveur a repris le run : plus rien en pause
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
@@ -190,7 +205,31 @@ async function runBenchmark({ models, testIds, judgeModel, options, plan }) {
       if (results[model]?.startedAt && !results[model].endedAt) results[model].endedAt = runEndedAt.value
     }
     stopTicker()
+    pausing.value = false
   }
+}
+
+// Arrête le run en notant les tests restants (le test en cours est perdu et sera repassé)
+async function pauseBenchmark() {
+  pausing.value = true
+  try {
+    const paused = await $fetch('/api/benchmark/pause', { method: 'POST' })
+    pausedRun.value = paused.remaining ? paused : null
+  } catch (e) {
+    pausing.value = false
+    errorMessage.value = e?.data?.statusMessage ?? 'Impossible de mettre le benchmark en pause'
+  }
+}
+
+function resumeBenchmark() {
+  if (!pausedRun.value) return
+  return runBenchmark({ plan: pausedRun.value.plan, resume: true })
+}
+
+// Abandonne le run en pause : les tests déjà passés restent au comparatif
+async function discardPausedRun() {
+  await $fetch('/api/benchmark/paused', { method: 'DELETE' }).catch(() => {})
+  pausedRun.value = null
 }
 
 // Couper le flux suffit normalement (le serveur arrête le script à la fermeture de la connexion) ; l'appel à
@@ -248,5 +287,11 @@ export function useBenchmarkRun() {
     stopBenchmark,
     blockedByOtherRun,
     resetRun,
+    pausedRun,
+    pausing,
+    loadPausedRun,
+    pauseBenchmark,
+    resumeBenchmark,
+    discardPausedRun,
   }
 }

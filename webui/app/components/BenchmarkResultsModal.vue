@@ -5,6 +5,16 @@
     <div class="flex items-center gap-3 mb-3 flex-wrap">
       <button
         v-if="running"
+        @click="pauseBenchmark"
+        :disabled="pausing"
+        title="Arrête le run en notant les tests restants, à reprendre plus tard (même après un redémarrage). Le test en cours est perdu et sera repassé."
+        class="px-3 py-1.5 text-sm rounded-bc bg-bc-surface-alt text-bc-text-primary border-2 border-bc-border-strong shadow-bc-hard-sm active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-transform duration-75 disabled:shadow-none disabled:text-bc-text-muted disabled:cursor-not-allowed cursor-pointer"
+      >
+        {{ pausing ? 'Mise en pause…' : 'Mettre en pause' }}
+      </button>
+      <button
+        v-if="running"
+        :disabled="pausing"
         @click="cancelBenchmark"
         class="px-3 py-1.5 text-sm rounded-bc bg-bc-danger text-bc-paper border-2 border-bc-border-strong shadow-bc-hard-sm active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-transform duration-75 cursor-pointer"
       >
@@ -16,6 +26,11 @@
           — depuis <span class="font-mono text-bc-text-primary" :title="wallTitle">{{ formatClock(runWallSec) }}</span>
         </template>
       </span>
+      <span v-else-if="pausedRun" class="text-sm text-bc-text-secondary">
+        <span class="font-semibold text-bc-warning">En pause</span> —
+        {{ pausedRun.remaining }} test{{ pausedRun.remaining > 1 ? 's' : '' }} restant{{ pausedRun.remaining > 1 ? 's' : '' }} sur {{ pausedRun.total }}.
+        Les tests déjà passés sont enregistrés.
+      </span>
       <span v-else-if="modelOrder.length" class="text-sm text-bc-text-secondary">
         <template v-if="runWallSec != null">
           Terminé en <span class="font-mono" :title="wallTitle">{{ formatClock(runWallSec) }}</span>
@@ -24,9 +39,17 @@
         <template v-else>Terminé en {{ formatDuration(totalElapsedSec) }}</template>
       </span>
       <button
+        v-if="!running && pausedRun"
+        @click="resumeBenchmark"
+        class="ml-auto px-3 py-1.5 text-sm rounded-bc bg-bc-green text-bc-ink border-2 border-bc-border-strong shadow-bc-hard-sm active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-transform duration-75 cursor-pointer"
+      >
+        Reprendre
+      </button>
+      <button
         v-if="!running && modelOrder.length"
         @click="resetRun"
-        class="ml-auto px-3 py-1.5 text-sm rounded-bc bg-bc-orange text-bc-ink border-2 border-bc-border-strong shadow-bc-hard-sm active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-transform duration-75 cursor-pointer"
+        :class="pausedRun ? '' : 'ml-auto'"
+        class="px-3 py-1.5 text-sm rounded-bc bg-bc-orange text-bc-ink border-2 border-bc-border-strong shadow-bc-hard-sm active:translate-x-0.5 active:translate-y-0.5 active:shadow-none transition-transform duration-75 cursor-pointer"
       >
         OK
       </button>
@@ -126,6 +149,10 @@ const {
   stopBenchmark,
   blockedByOtherRun,
   resetRun,
+  pausedRun,
+  pausing,
+  pauseBenchmark,
+  resumeBenchmark,
 } = useBenchmarkRun()
 
 const { scoreColorClass, formatDuration, formatSeconds, ttftTooltip, formatLatency, formatClock } = useBenchmarkFormat()

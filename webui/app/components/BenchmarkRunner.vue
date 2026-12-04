@@ -1,5 +1,29 @@
 <template>
   <div>
+    <!-- Run en pause (enregistré côté serveur : survit à un rechargement ou un redémarrage) -->
+    <div v-if="pausedRun && !running" class="mb-6 flex flex-wrap items-center gap-3 rounded-bc border-2 border-bc-border-strong bg-bc-surface px-3 py-2.5 text-sm shadow-bc-hard" role="status">
+      <PauseCircleIcon class="h-5 w-5 shrink-0 text-bc-warning" />
+      <span class="flex-1 min-w-0 text-bc-text-secondary">
+        <strong class="text-bc-text-primary">Benchmark en pause</strong> depuis le {{ formatPausedAt(pausedRun.paused_at) }} —
+        {{ pausedRun.remaining }} test{{ pausedRun.remaining > 1 ? 's' : '' }} restant{{ pausedRun.remaining > 1 ? 's' : '' }} sur {{ pausedRun.total }}
+        ({{ Object.keys(pausedRun.plan).length }} modèle{{ Object.keys(pausedRun.plan).length > 1 ? 's' : '' }} :
+        <span class="font-mono">{{ Object.keys(pausedRun.plan).join(', ') }}</span>)
+      </span>
+      <button
+        @click="discardPausedRun"
+        title="Les tests déjà passés restent au comparatif ; les autres ne seront pas lancés"
+        class="px-2.5 py-1 text-xs rounded-bc border-2 border-bc-border text-bc-text-secondary hover:bg-bc-surface-alt cursor-pointer"
+      >
+        Abandonner
+      </button>
+      <button
+        @click="resumeBenchmark"
+        class="px-2.5 py-1 text-xs font-semibold rounded-bc border-2 border-bc-border-strong bg-bc-green text-bc-ink shadow-bc-hard-sm transition-transform duration-75 active:translate-x-0.5 active:translate-y-0.5 active:shadow-none cursor-pointer"
+      >
+        Reprendre
+      </button>
+    </div>
+
     <!-- 1. Modèles -->
     <section class="mb-6">
       <div class="flex items-center gap-2 mb-2 flex-wrap">
@@ -317,13 +341,14 @@
 
 <script setup>
 import { ref, reactive, computed, watch, onMounted } from 'vue'
-import { ChevronDownIcon, InformationCircleIcon } from '@heroicons/vue/24/outline'
+import { ChevronDownIcon, InformationCircleIcon, PauseCircleIcon } from '@heroicons/vue/24/outline'
 import TestsManagerModal from './TestsManagerModal.vue'
 import BenchmarkPowerWarning from './BenchmarkPowerWarning.vue'
 
 const { modelList } = useModels()
 const { categoryLabels, categoryCapability, capabilityGroupLabels, capabilityOrder, categoryIcons, defaultCategoryIcon, categoryRequiredCapabilities } = useTestCategories()
-const { running, runBenchmark } = useBenchmarkRun()
+const { running, runBenchmark, pausedRun, loadPausedRun, resumeBenchmark, discardPausedRun } = useBenchmarkRun()
+const formatPausedAt = (iso) => new Date(iso).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })
 const { scoreColorClass } = useBenchmarkFormat()
 
 // Notes du comparatif (leaderboard.json) par modèle : un modèle absent n'a jamais été testé.
@@ -494,7 +519,10 @@ watch([manifest, modelList], () => {
 
 watch(availableCategoryIds, syncSelectedTestsWithAvailability)
 
-onMounted(loadManifest)
+onMounted(() => {
+  loadManifest()
+  loadPausedRun()
+})
 
 // « Tout sélectionner » agit sur les modèles AFFICHÉS (avec le filtre : tous les non testés)
 const allModelsSelected = computed(() => {

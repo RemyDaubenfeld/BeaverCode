@@ -715,7 +715,10 @@ def benchmark_model(
     verbose: bool = True,
     tests: list[dict] | None = None,
     stream_json: bool = False,
+    on_progress=None,
 ) -> dict:
+    """`on_progress(résumé partiel)` : appelé après chaque test, pour enregistrer le run au fil de l'eau
+    (un run mis en pause ou annulé garde les tests déjà passés du modèle en cours)."""
     if not model_exists(client, model):
         if stream_json:
             emit_json({"event": "error", "model": model, "message": f"Modèle '{model}' introuvable"})
@@ -764,6 +767,11 @@ def benchmark_model(
     total_tokens = 0
     total_time = 0
 
+    def record(entry: dict) -> None:
+        results.append(with_conditions(entry))
+        if on_progress:
+            on_progress(model_summary(model, detected_types, judge_model, results, total_tokens, total_time))
+
     for test in tests:
         if verbose:
             print(f"  [{test['id']}] {test['label']}... ", end="", flush=True)
@@ -777,7 +785,7 @@ def benchmark_model(
                 total_time += entry["elapsed_sec"]
             if verbose:
                 print(f"{entry['score']}/5 — {entry['strengths'] or entry['weaknesses']}")
-            results.append(with_conditions(entry))
+            record(entry)
             if stream_json:
                 emit_json({"event": "test_result", "model": model, **entry})
             continue
@@ -805,7 +813,7 @@ def benchmark_model(
                                 "ne tient pas sur la carte graphique ; réduire num_batch (taille des lots de "
                                 "traitement du prompt) ou le contexte dans les paramètres du modèle, puis relancer")
             entry = error_entry(test, message)
-            results.append(with_conditions(entry))
+            record(entry)
             if stream_json:
                 emit_json({"event": "test_result", "model": model, **entry})
             continue
@@ -825,7 +833,7 @@ def benchmark_model(
                 entry = {**error_entry(test, "Réponse vide", run), "error": False, "response_preview": ""}
             if verbose:
                 print(entry["weaknesses"])
-            results.append(with_conditions(entry))
+            record(entry)
             if stream_json:
                 emit_json({"event": "test_result", "model": model, **entry})
             continue
@@ -891,35 +899,28 @@ def benchmark_model(
             # tests de runs différents, chaque test doit donc porter les siens
             "options": dict(RUN_OPTIONS),
         }
-        results.append(with_conditions(test_entry))
+        record(test_entry)
         if stream_json:
             emit_json({"event": "test_result", "model": model, **test_entry})
 
+    summary = model_summary(model, detected_types, judge_model, results, total_tokens, total_time)
+    if stream_json:
+        emit_json({"event": "model_done", **{k: summary[k] for k in (
+            "model", "avg_score", "avg_tokens_per_sec", "median_ttft_sec", "load_sec", "total_tests", "verdict")}})
+    else:
+        print(f"\n  Score moyen : {summary['avg_score']}/5 — {summary['verdict']}")
+        print(f"  Vitesse moyenne : {summary['avg_tokens_per_sec']} tokens/sec")
+    return summary
+
+def model_summary(model: str, detected_types: list[str], judge_model: str | None, results: list[dict],
+                  total_tokens: int, total_time: float) -> dict:
+    """Résultat d'un modèle (moyennes, verdict, tests), complet ou partiel (run en cours)."""
     # Tests en erreur (plantage, réflexion coupée…) exclus de la moyenne : ce ne sont pas des mauvaises
     # réponses mais des mesures manquantes, à relancer
     scored = [r for r in results if not r.get("error")]
     avg_score = round(sum(r["score"] for r in scored) / len(scored), 2) if scored else 0
-    avg_tps = round(total_tokens / total_time, 1) if total_time > 0 else 0
     ttft_med, load_max = latency_summary(results)
-
     score_map = {5: "Excellent", 4: "Bon", 3: "Passable", 2: "Insuffisant", 1: "Inutilisable"}
-    verdict = score_map.get(round(avg_score), "Passable") if scored else "En erreur"
-
-    if stream_json:
-        emit_json({
-            "event": "model_done",
-            "model": model,
-            "avg_score": avg_score,
-            "avg_tokens_per_sec": avg_tps,
-            "median_ttft_sec": ttft_med,
-            "load_sec": load_max,
-            "total_tests": len(results),
-            "verdict": verdict,
-        })
-    else:
-        print(f"\n  Score moyen : {avg_score}/5 — {verdict}")
-        print(f"  Vitesse moyenne : {avg_tps} tokens/sec")
-
     return {
         "model": model,
         "detected_types": detected_types,
@@ -927,12 +928,12 @@ def benchmark_model(
         "options": dict(RUN_OPTIONS),
         "timestamp": datetime.now().isoformat(),
         "avg_score": avg_score,
-        "avg_tokens_per_sec": avg_tps,
+        "avg_tokens_per_sec": round(total_tokens / total_time, 1) if total_time > 0 else 0,
         "median_ttft_sec": ttft_med,
         "load_sec": load_max,
         "total_tests": len(results),
-        "verdict": verdict,
-        "tests": results
+        "verdict": score_map.get(round(avg_score), "Passable") if scored else "En erreur",
+        "tests": list(results),
     }
 
 # ─── Export JSON ─────────────────────────────────────────────────────────────
@@ -1063,6 +1064,8 @@ Exemples :
                 verbose=not args.quiet and not args.stream_json,
                 tests=plan[model] if plan else selected_tests,
                 stream_json=args.stream_json,
+                # enregistré après chaque test : une pause ou une annulation ne perd que le test en cours
+                on_progress=lambda partial: save_results(all_results + [partial], args.output, quiet=True),
             )
             if result:
                 all_results.append(result)

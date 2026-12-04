@@ -1,9 +1,9 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { BenchmarkManifest, BenchmarkRunRequest } from '../types/benchmark';
+import type { BenchmarkManifest, BenchmarkRunRequest, PausedRun } from '../types/benchmark';
 import { getOllamaUrl, getSettings } from './settings.service';
 
 const execFileAsync = promisify(execFile);
@@ -76,6 +76,66 @@ export async function stopBenchmark(): Promise<boolean> {
   }
 }
 
+// --- Pause / reprise ------------------------------------------------------------------------------
+// Ollama ne sait pas suspendre une génération : « pause » = arrêter le script (le test en cours est perdu,
+// il sera repassé) après avoir noté les tests qui restent. benchmark.py enregistre le run après chaque test,
+// les tests déjà passés sont donc gardés (fichier du run + comparatif). « Reprendre » relance les tests
+// restants dans un nouveau run, avec les mêmes réglages et le même juge — même après un redémarrage du PC.
+//
+// Le serveur suit le run qu'il a lancé : son plan, et les tests terminés (événements test_result) ou
+// écartés faute de capacité (tests_skipped). Un run lancé avant un redémarrage de Nitro n'est pas suivi :
+// il ne peut qu'être arrêté.
+
+const PAUSED_RUN_PATH = fileURLToPath(new URL('../../.data/paused-run.json', import.meta.url));
+
+interface ActiveRun {
+  runId: string
+  plan: Record<string, string[]>
+  options?: BenchmarkRunRequest['options']
+  judgeModel: string | null
+  done: Set<string> // `${modèle}\t${id de test}`
+}
+let activeRun: ActiveRun | null = null;
+
+export function getPausedRun(): PausedRun | null {
+  try {
+    return JSON.parse(readFileSync(PAUSED_RUN_PATH, 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+export function clearPausedRun(): void {
+  try {
+    unlinkSync(PAUSED_RUN_PATH);
+  } catch {
+    // déjà absent
+  }
+}
+
+// Note les tests restants puis arrête le script. null : aucun run suivi par ce serveur (rien à reprendre)
+export async function pauseBenchmark(): Promise<PausedRun | null> {
+  const run = activeRun;
+  if (!run) return null;
+  const plan: Record<string, string[]> = {};
+  let remaining = 0;
+  let total = 0;
+  for (const [model, ids] of Object.entries(run.plan)) {
+    total += ids.length;
+    const left = ids.filter((id) => !run.done.has(`${model}\t${id}`));
+    if (left.length) plan[model] = left;
+    remaining += left.length;
+  }
+  const paused: PausedRun = { plan, options: run.options, judgeModel: run.judgeModel, paused_at: new Date().toISOString(),
+    run_id: run.runId, remaining, total };
+  if (remaining) {
+    mkdirSync(fileURLToPath(new URL('../../.data/', import.meta.url)), { recursive: true });
+    writeFileSync(PAUSED_RUN_PATH, JSON.stringify(paused, null, 2) + '\n', 'utf-8');
+  }
+  await stopBenchmark();
+  return paused;
+}
+
 export function runBenchmarkStream(params: BenchmarkRunRequest): LogEmitter {
   mkdirSync(RESULTS_DIR, { recursive: true });
   const runId = `run_${new Date().toISOString().replace(/[:.]/g, '-')}`;
@@ -107,6 +167,10 @@ export function runBenchmarkStream(params: BenchmarkRunRequest): LogEmitter {
   }
 
   const proc = spawn(PYTHON_BIN, args, { env: pythonEnv() });
+  const tracked: ActiveRun | null = params.plan
+    ? { runId, plan: params.plan, options: params.options, judgeModel: params.judgeModel, done: new Set() }
+    : null;
+  activeRun = tracked;
   const listeners: Array<(line: string) => void> = [];
   const closeListeners: Array<() => void> = [];
 
@@ -118,6 +182,22 @@ export function runBenchmarkStream(params: BenchmarkRunRequest): LogEmitter {
       .forEach((line) => listeners.forEach((cb) => cb(line)));
   };
 
+  // tests terminés ou écartés : ce qui ne sera pas à repasser après une pause
+  const track = (line: string) => {
+    if (!tracked) return;
+    try {
+      const e = JSON.parse(line);
+      if (e.event === 'test_result') tracked.done.add(`${e.model}\t${e.test_id}`);
+      else if (e.event === 'tests_skipped') for (const id of e.test_ids ?? []) tracked.done.add(`${e.model}\t${id}`);
+      else if (e.event === 'error' && e.model && /introuvable/.test(e.message ?? '')) {
+        for (const id of tracked.plan[e.model] ?? []) tracked.done.add(`${e.model}\t${id}`); // modèle supprimé
+      }
+    } catch {
+      // ligne non JSON : ignorée
+    }
+  };
+  listeners.push(track);
+
   proc.stdout.on('data', emit);
   proc.stderr.on('data', (chunk) => {
     const message = chunk.toString('utf8').trim();
@@ -126,7 +206,10 @@ export function runBenchmarkStream(params: BenchmarkRunRequest): LogEmitter {
       listeners.forEach((cb) => cb(line));
     }
   });
-  proc.on('close', () => closeListeners.forEach((cb) => cb()));
+  proc.on('close', () => {
+    if (activeRun === tracked) activeRun = null;
+    closeListeners.forEach((cb) => cb());
+  });
 
   return {
     runId,
