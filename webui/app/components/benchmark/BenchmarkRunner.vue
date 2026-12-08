@@ -179,6 +179,9 @@
           Juge par défaut "{{ manifest?.default_judge }}" introuvable — choisis un autre modèle.
         </p>
       </div>
+      <NuxtLink to="/settings?tab=benchmark" class="mt-1.5 inline-block text-xs text-bc-text-secondary hover:text-bc-text-primary underline">
+        Changer le juge et les réglages préremplis par défaut
+      </NuxtLink>
     </section>
 
     <!-- 4. Réglages de génération -->

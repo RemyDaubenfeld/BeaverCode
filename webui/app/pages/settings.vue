@@ -1,15 +1,15 @@
 <template>
   <div class="px-6 py-4 max-w-5xl">
-    <h1 class="font-display text-lg font-semibold text-bc-text-primary mb-4">Paramétrage</h1>
+    <Tabs v-model="tab" :tabs="tabs" label="Paramétrage" id-prefix="settings" />
 
-    <!-- WebUI : réglages modifiables, enregistrés dans webui/.data/settings.json -->
-    <section class="mb-8">
-      <h2 class="font-display text-sm font-semibold uppercase tracking-wide text-bc-text-secondary mb-3">WebUI</h2>
+    <div :id="`settings-panel-${tab}`" role="tabpanel" :aria-labelledby="`settings-tab-${tab}`">
+      <!-- Général / Benchmark : réglages modifiables, enregistrés dans webui/.data/settings.json. Un formulaire par
+           onglet, qui n'enregistre que ses propres champs (les autres gardent leur valeur enregistrée) -->
+      <p v-if="tab !== 'ollama' && !form" class="text-sm text-bc-text-secondary">Chargement des réglages…</p>
 
-      <p v-if="!form" class="text-sm text-bc-text-secondary">Chargement des réglages…</p>
       <!-- novalidate : la validation native des champs numériques n'accepte que min + n × step (avec min=512 et
            step=1024, 8192 était refusé) ; c'est le serveur qui valide (PUT /api/settings), avec un message clair -->
-      <form v-else class="space-y-5" novalidate @submit.prevent="save">
+      <form v-else-if="tab === 'general'" class="space-y-5" novalidate @submit.prevent="save('general')">
         <!-- URL d'Ollama -->
         <div>
           <label for="set-ollama-url" class="block text-sm text-bc-text-secondary mb-1">URL du serveur Ollama</label>
@@ -57,6 +57,19 @@
           </p>
         </div>
 
+        <div class="flex items-center gap-3">
+          <button
+            type="submit"
+            :disabled="saving"
+            class="px-4 py-1.5 text-sm rounded-bc font-display font-semibold border-2 border-bc-border-strong bg-bc-orange text-bc-ink shadow-bc-hard-sm transition-transform duration-75 hover:bg-bc-orange-dark active:translate-x-0.5 active:translate-y-0.5 active:shadow-none disabled:opacity-50"
+          >
+            {{ saving ? 'Enregistrement…' : 'Enregistrer' }}
+          </button>
+          <span v-if="saveStatus?.tab === tab" class="text-xs" :class="saveStatus.error ? 'text-bc-danger' : 'text-bc-green'">{{ saveStatus.message }}</span>
+        </div>
+      </form>
+
+      <form v-else-if="tab === 'benchmark'" class="space-y-5" novalidate @submit.prevent="save('benchmark')">
         <!-- Juge par défaut -->
         <div>
           <label for="set-judge" class="block text-sm text-bc-text-secondary mb-1">Juge par défaut du benchmark</label>
@@ -136,84 +149,80 @@
           >
             {{ saving ? 'Enregistrement…' : 'Enregistrer' }}
           </button>
-          <span v-if="saveMessage" class="text-xs" :class="saveError ? 'text-bc-danger' : 'text-bc-green'">{{ saveMessage }}</span>
+          <span v-if="saveStatus?.tab === tab" class="text-xs" :class="saveStatus.error ? 'text-bc-danger' : 'text-bc-green'">{{ saveStatus.message }}</span>
         </div>
       </form>
-    </section>
 
-    <!-- Ollama : configuration du serveur, en lecture seule -->
-    <section class="mb-8">
-      <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-2">
-        <h2 class="font-display text-sm font-semibold uppercase tracking-wide text-bc-text-secondary">Ollama</h2>
-        <span v-if="config" class="text-xs text-bc-text-secondary">
-          lecture seule — {{ sourceLabel }}
-        </span>
-      </div>
+      <!-- Ollama : configuration du serveur, en lecture seule -->
+      <section v-else-if="tab === 'ollama'">
+        <!-- le titre « Ollama » est porté par l'onglet -->
+        <p v-if="config" class="mb-2 text-xs text-bc-text-secondary">Lecture seule — {{ sourceLabel }}.</p>
 
-      <p v-if="pending" class="text-sm text-bc-text-secondary">Lecture de la configuration…</p>
-      <p v-else-if="error" class="text-sm text-bc-danger">Impossible de lire la configuration d'Ollama.</p>
+        <p v-if="pending" class="text-sm text-bc-text-secondary">Lecture de la configuration…</p>
+        <p v-else-if="error" class="text-sm text-bc-danger">Impossible de lire la configuration d'Ollama.</p>
 
-      <template v-else-if="config">
-        <!-- ce que la configuration change pour la WebUI -->
-        <div class="mb-3 grid gap-2 sm:grid-cols-3 text-xs">
-          <div class="rounded-bc border border-bc-border bg-bc-surface-alt px-3 py-2">
-            <div class="text-bc-text-secondary">KV cache</div>
-            <div class="font-mono text-sm text-bc-text-primary">{{ config.kv_cache_type }}</div>
-            <div class="text-bc-text-secondary">{{ kvSummary }}</div>
+        <template v-else-if="config">
+          <!-- ce que la configuration change pour la WebUI -->
+          <div class="mb-3 grid gap-2 sm:grid-cols-3 text-xs">
+            <div class="rounded-bc border border-bc-border bg-bc-surface-alt px-3 py-2">
+              <div class="text-bc-text-secondary">KV cache</div>
+              <div class="font-mono text-sm text-bc-text-primary">{{ config.kv_cache_type }}</div>
+              <div class="text-bc-text-secondary">{{ kvSummary }}</div>
+            </div>
+            <div class="rounded-bc border border-bc-border bg-bc-surface-alt px-3 py-2">
+              <div class="text-bc-text-secondary">Contexte par défaut</div>
+              <div class="font-mono text-sm text-bc-text-primary">{{ config.default_num_ctx }} tokens</div>
+              <div class="text-bc-text-secondary">pour les modèles sans num_ctx dans leur modelfile</div>
+            </div>
+            <div class="rounded-bc border border-bc-border bg-bc-surface-alt px-3 py-2">
+              <div class="text-bc-text-secondary">Déchargement auto</div>
+              <div class="font-mono text-sm text-bc-text-primary">{{ value('OLLAMA_KEEP_ALIVE') ?? '5m' }}</div>
+              <div class="text-bc-text-secondary">après la dernière utilisation d'un modèle</div>
+            </div>
           </div>
-          <div class="rounded-bc border border-bc-border bg-bc-surface-alt px-3 py-2">
-            <div class="text-bc-text-secondary">Contexte par défaut</div>
-            <div class="font-mono text-sm text-bc-text-primary">{{ config.default_num_ctx }} tokens</div>
-            <div class="text-bc-text-secondary">pour les modèles sans num_ctx dans leur modelfile</div>
+          <p class="mb-3 text-xs text-bc-text-secondary">
+            Le format du KV cache et le contexte par défaut sont pris en compte dans l'estimation mémoire des modèles (colonne VRAM, fiche d'un modèle → Contexte).
+          </p>
+
+          <p
+            v-if="config.unknown.length"
+            class="mb-3 rounded-bc border border-bc-warning-dark bg-bc-warning-tint px-3 py-2 text-xs text-bc-warning"
+          >
+            Variable{{ config.unknown.length > 1 ? 's' : '' }} définie{{ config.unknown.length > 1 ? 's' : '' }} mais inconnue{{ config.unknown.length > 1 ? 's' : '' }} d'Ollama, donc sans effet :
+            <span class="font-mono">{{ config.unknown.join(', ') }}</span>.
+            <template v-if="config.unknown.includes('OLLAMA_NUM_GPU')">
+              Pour forcer les couches sur le GPU, c'est le paramètre <span class="font-mono">num_gpu</span> d'un modèle (fiche du modèle → Paramètres).
+            </template>
+          </p>
+
+          <div class="overflow-x-auto rounded-bc border border-bc-border">
+            <table class="w-full text-sm border-collapse">
+              <thead>
+                <tr class="text-left text-xs uppercase tracking-wide text-bc-text-secondary border-b border-bc-border">
+                  <th class="py-1.5 px-3 font-medium">Variable</th>
+                  <th class="py-1.5 px-3 font-medium">Valeur</th>
+                  <th class="py-1.5 px-3 font-medium">Rôle</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="v in config.variables" :key="v.name" class="border-b border-bc-border last:border-b-0 align-top">
+                  <td class="py-1.5 px-3 font-mono text-xs text-bc-text-secondary whitespace-nowrap">{{ v.name }}</td>
+                  <td class="py-1.5 px-3 font-mono text-xs whitespace-nowrap">
+                    <span v-if="v.value != null" class="text-bc-text-primary">{{ v.value }}</span>
+                    <span v-else class="text-bc-text-secondary" title="Non définie : valeur par défaut d'Ollama">{{ v.default }} <span class="italic">(défaut)</span></span>
+                  </td>
+                  <td class="py-1.5 px-3 text-xs text-bc-text-secondary">{{ v.description }}</td>
+                </tr>
+              </tbody>
+            </table>
           </div>
-          <div class="rounded-bc border border-bc-border bg-bc-surface-alt px-3 py-2">
-            <div class="text-bc-text-secondary">Déchargement auto</div>
-            <div class="font-mono text-sm text-bc-text-primary">{{ value('OLLAMA_KEEP_ALIVE') ?? '5m' }}</div>
-            <div class="text-bc-text-secondary">après la dernière utilisation d'un modèle</div>
-          </div>
-        </div>
-        <p class="mb-3 text-xs text-bc-text-secondary">
-          Le format du KV cache et le contexte par défaut sont pris en compte dans l'estimation mémoire des modèles (colonne VRAM, fiche d'un modèle → Contexte).
-        </p>
 
-        <p
-          v-if="config.unknown.length"
-          class="mb-3 rounded-bc border border-bc-warning-dark bg-bc-warning-tint px-3 py-2 text-xs text-bc-warning"
-        >
-          Variable{{ config.unknown.length > 1 ? 's' : '' }} définie{{ config.unknown.length > 1 ? 's' : '' }} mais inconnue{{ config.unknown.length > 1 ? 's' : '' }} d'Ollama, donc sans effet :
-          <span class="font-mono">{{ config.unknown.join(', ') }}</span>.
-          <template v-if="config.unknown.includes('OLLAMA_NUM_GPU')">
-            Pour forcer les couches sur le GPU, c'est le paramètre <span class="font-mono">num_gpu</span> d'un modèle (fiche du modèle → Paramètres).
-          </template>
-        </p>
-
-        <div class="overflow-x-auto rounded-bc border border-bc-border">
-          <table class="w-full text-sm border-collapse">
-            <thead>
-              <tr class="text-left text-xs uppercase tracking-wide text-bc-text-secondary border-b border-bc-border">
-                <th class="py-1.5 px-3 font-medium">Variable</th>
-                <th class="py-1.5 px-3 font-medium">Valeur</th>
-                <th class="py-1.5 px-3 font-medium">Rôle</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="v in config.variables" :key="v.name" class="border-b border-bc-border last:border-b-0 align-top">
-                <td class="py-1.5 px-3 font-mono text-xs text-bc-text-secondary whitespace-nowrap">{{ v.name }}</td>
-                <td class="py-1.5 px-3 font-mono text-xs whitespace-nowrap">
-                  <span v-if="v.value != null" class="text-bc-text-primary">{{ v.value }}</span>
-                  <span v-else class="text-bc-text-secondary" title="Non définie : valeur par défaut d'Ollama">{{ v.default }} <span class="italic">(défaut)</span></span>
-                </td>
-                <td class="py-1.5 px-3 text-xs text-bc-text-secondary">{{ v.description }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <p class="mt-2 text-xs text-bc-text-secondary">
-          Pour les modifier : {{ howToChange }}, puis redémarrer Ollama.
-        </p>
-      </template>
-    </section>
+          <p class="mt-2 text-xs text-bc-text-secondary">
+            Pour les modifier : {{ howToChange }}, puis redémarrer Ollama.
+          </p>
+        </template>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -246,6 +255,8 @@ async function loadSettings() {
   modelValue.temperature = opts.temperature == null
   modelValue.num_ctx = opts.num_ctx == null
   modelValue.seed = opts.seed === null
+  // référence des points « non enregistré » : le formulaire tel que chargé (mêmes conversions que l'envoi)
+  saved.value = formBody()
 }
 onMounted(loadSettings)
 
@@ -263,34 +274,55 @@ async function testUrl() {
   }
 }
 
-const saving = ref(false)
-const saveMessage = ref('')
-const saveError = ref(false)
-async function save() {
-  saving.value = true
-  saveMessage.value = ''
-  saveError.value = false
+// --- Enregistrement, onglet par onglet ---------------------------------------------------------
+// PUT /api/settings remplace tout le fichier : on envoie les réglages enregistrés (`saved`), où seuls les champs de
+// l'onglet courant prennent la valeur du formulaire. Une modification laissée dans un autre onglet n'est donc pas
+// enregistrée à son insu ; elle reste dans le formulaire, signalée par un point sur son onglet.
+const TAB_FIELDS = {
+  general: ['ollama_url', 'default_chat_model'],
+  benchmark: ['default_judge', 'benchmark_options'],
+}
+const saved = ref(null) // dernier état enregistré, au format du PUT
+
+// le formulaire au format du PUT (null = « valeur par défaut »)
+function formBody() {
   const o = form.value.benchmark_options
+  return {
+    ollama_url: form.value.ollama_url || null,
+    default_judge: form.value.default_judge || null,
+    default_chat_model: form.value.default_chat_model || null,
+    benchmark_options: customOptions.value
+      ? { temperature: modelValue.temperature ? null : o.temperature, num_ctx: modelValue.num_ctx ? null : o.num_ctx, num_predict: o.num_predict,
+          seed: modelValue.seed ? null : o.seed }
+      : null,
+  }
+}
+const pick = (body, fields) => Object.fromEntries(fields.map((f) => [f, body[f]]))
+const isDirty = (tabId) => !!form.value && !!saved.value
+  && JSON.stringify(pick(formBody(), TAB_FIELDS[tabId])) !== JSON.stringify(pick(saved.value, TAB_FIELDS[tabId]))
+
+const tabs = computed(() => [
+  { id: 'general', label: 'Général', dot: isDirty('general') },
+  { id: 'benchmark', label: 'Benchmark', dot: isDirty('benchmark') },
+  { id: 'ollama', label: 'Ollama' },
+])
+const tab = useTabQuery(['general', 'benchmark', 'ollama'])
+
+const saving = ref(false)
+const saveStatus = ref(null) // { tab, message, error } : affiché seulement dans l'onglet enregistré
+async function save(tabId) {
+  saving.value = true
+  saveStatus.value = null
+  const body = { ...saved.value, ...pick(formBody(), TAB_FIELDS[tabId]) }
   try {
-    await $fetch('/api/settings', {
-      method: 'PUT',
-      body: {
-        ollama_url: form.value.ollama_url || null,
-        default_judge: form.value.default_judge || null,
-        default_chat_model: form.value.default_chat_model || null,
-        benchmark_options: customOptions.value
-          ? { temperature: modelValue.temperature ? null : o.temperature, num_ctx: modelValue.num_ctx ? null : o.num_ctx, num_predict: o.num_predict,
-              seed: modelValue.seed ? null : o.seed }
-          : null,
-      },
-    })
-    saveMessage.value = 'Réglages enregistrés.'
+    await $fetch('/api/settings', { method: 'PUT', body })
+    saved.value = body
+    saveStatus.value = { tab: tabId, message: 'Réglages enregistrés.', error: false }
     // l'URL d'Ollama a pu changer : tout ce qui interroge Ollama est rafraîchi (allSettled : si la nouvelle
     // URL ne répond pas, les réglages sont quand même enregistrés — la barre latérale affichera « hors ligne »)
-    await Promise.allSettled([refreshModels(), refreshStatus(), refreshConfig()])
+    if (tabId === 'general') await Promise.allSettled([refreshModels(), refreshStatus(), refreshConfig()])
   } catch (e) {
-    saveError.value = true
-    saveMessage.value = e?.data?.statusMessage ?? 'Échec de l\'enregistrement.'
+    saveStatus.value = { tab: tabId, message: e?.data?.statusMessage ?? 'Échec de l\'enregistrement.', error: true }
   } finally {
     saving.value = false
   }
