@@ -27,7 +27,7 @@
 </template>
 
 <script setup>
-import Modal from './Modal.vue'
+import Modal from '~/components/Modal.vue'
 
 defineProps({
   model: { type: String, required: true },

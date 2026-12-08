@@ -91,7 +91,7 @@
 </template>
 
 <script setup>
-import Modal from './Modal.vue'
+import Modal from '~/components/Modal.vue'
 import { estimateFromWeights, KV_CACHE_GUESS_BYTES } from '~/composables/useVramFit'
 
 const emit = defineEmits(['close', 'pull-success'])

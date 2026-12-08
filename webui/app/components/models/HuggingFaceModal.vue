@@ -69,7 +69,7 @@
 </template>
 
 <script setup>
-import Modal from './Modal.vue'
+import Modal from '~/components/Modal.vue'
 import HuggingFaceRepo from './HuggingFaceRepo.vue'
 import GgufImport from './GgufImport.vue'
 

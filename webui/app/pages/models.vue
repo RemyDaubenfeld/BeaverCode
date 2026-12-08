@@ -39,8 +39,8 @@
 </template>
 
 <script setup>
-import LibrarySearchModal from '~/components/LibrarySearchModal.vue'
-import HuggingFaceModal from '~/components/HuggingFaceModal.vue'
+import LibrarySearchModal from '~/components/models/LibrarySearchModal.vue'
+import HuggingFaceModal from '~/components/models/HuggingFaceModal.vue'
 
 import { CloudArrowDownIcon, MagnifyingGlassCircleIcon } from '@heroicons/vue/24/solid'
 

@@ -32,9 +32,9 @@
 
 <script setup>
 import { ref } from 'vue'
-import BenchmarkRunner from '~/components/BenchmarkRunner.vue'
-import BenchmarkComparisonView from '~/components/BenchmarkComparisonView.vue'
-import BenchmarkRunsView from '~/components/BenchmarkRunsView.vue'
+import BenchmarkRunner from '~/components/benchmark/BenchmarkRunner.vue'
+import BenchmarkComparisonView from '~/components/benchmark/BenchmarkComparisonView.vue'
+import BenchmarkRunsView from '~/components/benchmark/BenchmarkRunsView.vue'
 
 const tab = ref('tests')
 </script>

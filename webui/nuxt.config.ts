@@ -5,6 +5,9 @@ export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
   devtools: { enabled: true },
   css: ['~/assets/css/main.css'],
+  // Composants rangés en sous-dossiers par page (benchmark/, chat/, models/, layout/) : le nom d'un composant
+  // reste son nom de fichier (<LibrarySearchModal>, pas <ModelsLibrarySearchModal>), les dossiers ne servent qu'à ranger
+  components: [{ path: '~/components', pathPrefix: false }],
   app: {
     head: {
       link: [

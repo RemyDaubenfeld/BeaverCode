@@ -148,7 +148,7 @@
 </template>
 
 <script setup>
-import Modal from './Modal.vue'
+import Modal from '~/components/Modal.vue'
 
 const props = defineProps({
   name: { type: String, required: true },

@@ -168,7 +168,7 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { ChevronDownIcon } from '@heroicons/vue/24/outline'
-import Modal from './Modal.vue'
+import Modal from '~/components/Modal.vue'
 
 const emit = defineEmits(['close', 'changed'])
 

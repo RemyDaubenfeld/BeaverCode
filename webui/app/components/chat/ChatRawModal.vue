@@ -31,7 +31,7 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { ClipboardDocumentIcon } from '@heroicons/vue/24/outline'
-import Modal from './Modal.vue'
+import Modal from '~/components/Modal.vue'
 
 const props = defineProps({
   exchange: { type: Object, required: true }, // { request, done } — voir rawExchanges dans useChat.js

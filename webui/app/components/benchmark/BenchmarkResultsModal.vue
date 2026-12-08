@@ -127,7 +127,7 @@
 
 <script setup>
 import { ChevronDownIcon } from '@heroicons/vue/24/outline'
-import Modal from './Modal.vue'
+import Modal from '~/components/Modal.vue'
 
 const {
   running,

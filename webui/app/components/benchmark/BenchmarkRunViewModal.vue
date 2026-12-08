@@ -86,7 +86,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { ChevronDownIcon, ArrowDownTrayIcon } from '@heroicons/vue/24/outline'
-import Modal from './Modal.vue'
+import Modal from '~/components/Modal.vue'
 
 const props = defineProps({ id: { type: String, required: true } })
 const emit = defineEmits(['close'])
