@@ -23,7 +23,8 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from ollama_client import OllamaClient, encode_image_bytes
-from lib.config import (DEFAULT_JUDGE, DEFAULT_HOST, DEFAULT_TEMPERATURE, DEFAULT_NUM_CTX, DEFAULT_NUM_PREDICT,
+from llamacpp_client import LlamaCppClient
+from lib.config import (DEFAULT_JUDGE, DEFAULT_HOST, DEFAULT_LLAMACPP_HOST, DEFAULT_TEMPERATURE, DEFAULT_NUM_CTX, DEFAULT_NUM_PREDICT,
                         DEFAULT_SEED, THINKING_TIME_LIMIT_SEC)
 from lib.tests_bank import TESTS
 
@@ -99,11 +100,24 @@ def power_state() -> dict:
 # fois au début du run (main) ; enregistrée avec chaque test pour la même raison que le profil d'alimentation.
 OLLAMA_VERSION: str | None = None
 
+# ─── Moteur des modèles testés ───────────────────────────────────────────────
+# Par défaut Ollama. Avec --backend llamacpp, les modèles testés tournent dans llama-server (presets de
+# Llama.cpp/models.ini) pour comparer les deux moteurs sur les mêmes tests ; le JUGE reste dans Ollama.
+# Les résultats llama.cpp portent le nom du preset préfixé (« llama.cpp/qwen4-35b-a3b-iq3xxs ») : jamais
+# fusionnés avec ceux du même modèle passé par Ollama.
+LLAMACPP_PREFIX = "llama.cpp/"
+
+# Conditions de mesure du moteur llama.cpp pour le modèle en cours ({"name", "version", "preset": réglages du
+# preset qui changent la vitesse : ctx-size, n-cpu-moe…}) ; None avec Ollama. Enregistré avec chaque test.
+BACKEND: dict | None = None
+
 def with_conditions(entry: dict) -> dict:
     """Ajoute à une entrée de résultat les conditions de mesure : profil d'alimentation au moment du test et
-    version d'Ollama (avant son émission)."""
+    moteur — version d'Ollama, ou llama.cpp avec sa version et les réglages du preset (avant son émission)."""
     entry["power"] = power_state()
-    entry["ollama_version"] = OLLAMA_VERSION
+    entry["ollama_version"] = None if BACKEND else OLLAMA_VERSION
+    if BACKEND:
+        entry["backend"] = BACKEND
     return entry
 
 # ─── Envoi d'un prompt ───────────────────────────────────────────────────────
@@ -708,33 +722,101 @@ def latency_summary(tests: list[dict]) -> tuple[float | None, float | None]:
     median = ttfts[mid] if len(ttfts) % 2 else (ttfts[mid - 1] + ttfts[mid]) / 2
     return round(median, 3), load_max
 
+def prepare_llamacpp(client: LlamaCppClient, judge_client: OllamaClient | None, preset: str, tests: list[dict],
+                     model: str, stream_json: bool) -> dict:
+    """Avant de tester un preset llama.cpp :
+    - décharge les modèles qu'Ollama garde sur la carte graphique (4 Go : le preset a besoin de toute la
+      place, et n8n/AnythingLLM peuvent avoir laissé gemma4 chargé 30 min). Le juge n'est pas concerné :
+      il tourne sur le CPU (num_gpu 0) ;
+    - charge le preset et relève ses conditions de mesure (version de llama.cpp, ctx-size, n-cpu-moe…) ;
+    - retrouve le même modèle dans Ollama, s'il existe : le preset pointe vers un blob d'Ollama (dossier
+      monté en /ollama), même fichier = même modèle. Sert à afficher les deux résultats côte à côte.
+    Renvoie les champs ajoutés au résultat du modèle : {"backend": …, "ollama_model": … | None}."""
+    def notice(message: str) -> None:
+        if stream_json:
+            emit_json({"event": "notice", "model": model, "message": message})
+        else:
+            print(f"  ℹ  {message}")
+
+    if judge_client:
+        try:
+            for loaded in judge_client.loaded_models():
+                if loaded.get("size_vram"):
+                    judge_client.unload(loaded["name"])
+                    notice(f"Ollama : {loaded['name']} déchargé de la carte graphique")
+        except Exception as e:
+            notice(f"Ollama injoignable pour libérer la carte graphique ({e})")
+
+    if not stream_json:
+        print(f"  Chargement du preset {preset}…", flush=True)
+    n_ctx = client.context_length(preset)  # charge le preset (durée relevée, rendue au premier test)
+    backend = {"name": "llama.cpp", "version": client.version(), "preset": client.preset_args(preset)}
+
+    # Le contexte est fixé par le preset, pas par la requête (Ollama, lui, recharge le modèle avec le num_ctx
+    # demandé). Les tests « thinking » demandent THINKING_MIN_CTX tokens : en dessous, une longue réflexion
+    # s'arrête sur « contexte plein » (test en erreur, relançable) au lieu de la limite « Tokens max ».
+    wanted = RUN_OPTIONS.get("num_ctx") or 0
+    if any(test_category(t) == "thinking" for t in tests):
+        wanted = max(wanted, THINKING_MIN_CTX)
+    if n_ctx and n_ctx < wanted:
+        notice(f"contexte du preset : {n_ctx} tokens, {wanted} demandés — augmenter ctx-size dans models.ini "
+               "pour des conditions identiques à Ollama")
+
+    twin = None
+    blob = os.path.basename(client.model_file(preset) or "")
+    if judge_client and blob.startswith("sha256-"):
+        for info in judge_client.list_models():
+            try:
+                if judge_client.model_blob(info.name) == blob:
+                    twin = info.name
+                    break
+            except Exception:
+                continue
+    return {"backend": backend, "ollama_model": twin}
+
 def benchmark_model(
-    client: OllamaClient,
+    client: OllamaClient | LlamaCppClient,
     model: str,
     judge_model: str | None = None,
+    judge_client: OllamaClient | None = None,
     verbose: bool = True,
     tests: list[dict] | None = None,
     stream_json: bool = False,
     on_progress=None,
 ) -> dict:
     """`on_progress(résumé partiel)` : appelé après chaque test, pour enregistrer le run au fil de l'eau
-    (un run mis en pause ou annulé garde les tests déjà passés du modèle en cours)."""
-    if not model_exists(client, model):
+    (un run mis en pause ou annulé garde les tests déjà passés du modèle en cours).
+
+    Avec un LlamaCppClient, `model` est un preset de llama-server (avec ou sans le préfixe « llama.cpp/ ») :
+    `target` est le nom donné au moteur, `model` celui des résultats (toujours préfixé)."""
+    global BACKEND
+    llamacpp = isinstance(client, LlamaCppClient)
+    target = model.removeprefix(LLAMACPP_PREFIX) if llamacpp else model
+    model = LLAMACPP_PREFIX + target if llamacpp else model
+
+    if not model_exists(client, target):
+        message = (f"Preset '{target}' introuvable dans llama-server (voir Llama.cpp/models.ini)" if llamacpp
+                   else f"Modèle '{model}' introuvable")
         if stream_json:
-            emit_json({"event": "error", "model": model, "message": f"Modèle '{model}' introuvable"})
+            emit_json({"event": "error", "model": model, "message": message})
         else:
-            print(f"  ✗ Modèle '{model}' introuvable. Lance : ollama pull {model}")
+            print(f"  ✗ {message}." + ("" if llamacpp else f" Lance : ollama pull {model}"))
         return None
 
     if tests is None:
-        tests = get_tests_for_model(model)
-    detected_types = detect_model_type(model)
+        tests = get_tests_for_model(target)
+    detected_types = detect_model_type(target)
+
+    extra = None
+    if llamacpp:
+        extra = prepare_llamacpp(client, judge_client, target, tests, model, stream_json)
+        BACKEND = extra["backend"]
 
     # Un test de vision envoyé à un modèle qui ne voit pas (ou d'appel d'outils à un modèle sans « tools »)
     # renvoie une réponse vide, qui était quand même notée : on ne lance que les tests dont le modèle a la
     # capacité requise. (Garde-fou côté Python : la WebUI filtre déjà avant, mais la CLI non.)
     try:
-        capabilities = set(client.capabilities(model))
+        capabilities = set(client.capabilities(target))
     except Exception:
         capabilities = None  # Ollama ne répond pas sur /api/show : on ne filtre pas
     if capabilities is not None:
@@ -770,7 +852,7 @@ def benchmark_model(
     def record(entry: dict) -> None:
         results.append(with_conditions(entry))
         if on_progress:
-            on_progress(model_summary(model, detected_types, judge_model, results, total_tokens, total_time))
+            on_progress(model_summary(model, detected_types, judge_model, results, total_tokens, total_time, extra))
 
     for test in tests:
         if verbose:
@@ -779,7 +861,7 @@ def benchmark_model(
         expected_tool = test.get("expected_tool")
 
         if test_category(test) == "thinking":
-            entry = run_thinking_test(client, model, test)
+            entry = run_thinking_test(client, target, test)
             if not entry.get("error"):
                 total_tokens += entry["tokens"]
                 total_time += entry["elapsed_sec"]
@@ -791,7 +873,7 @@ def benchmark_model(
             continue
 
         try:
-            run = run_prompt(client, model, test["prompt"], tools=test.get("tools"), images=load_test_images(test),
+            run = run_prompt(client, target, test["prompt"], tools=test.get("tools"), images=load_test_images(test),
                              system=rag_system(test) if test_category(test) == "rag" else "")
         except Exception as e:
             if verbose:
@@ -861,7 +943,7 @@ def benchmark_model(
             judge_result = None
             if judge_model:
                 judge_result = score_with_judge(
-                    client,
+                    judge_client or client,
                     judge_model,
                     test["prompt"],
                     response,
@@ -903,7 +985,8 @@ def benchmark_model(
         if stream_json:
             emit_json({"event": "test_result", "model": model, **test_entry})
 
-    summary = model_summary(model, detected_types, judge_model, results, total_tokens, total_time)
+    summary = model_summary(model, detected_types, judge_model, results, total_tokens, total_time, extra)
+    BACKEND = None
     if stream_json:
         emit_json({"event": "model_done", **{k: summary[k] for k in (
             "model", "avg_score", "avg_tokens_per_sec", "median_ttft_sec", "load_sec", "total_tests", "verdict")}})
@@ -913,7 +996,7 @@ def benchmark_model(
     return summary
 
 def model_summary(model: str, detected_types: list[str], judge_model: str | None, results: list[dict],
-                  total_tokens: int, total_time: float) -> dict:
+                  total_tokens: int, total_time: float, extra: dict | None = None) -> dict:
     """Résultat d'un modèle (moyennes, verdict, tests), complet ou partiel (run en cours)."""
     # Tests en erreur (plantage, réflexion coupée…) exclus de la moyenne : ce ne sont pas des mauvaises
     # réponses mais des mesures manquantes, à relancer
@@ -933,6 +1016,7 @@ def model_summary(model: str, detected_types: list[str], judge_model: str | None
         "load_sec": load_max,
         "total_tests": len(results),
         "verdict": score_map.get(round(avg_score), "Passable") if scored else "En erreur",
+        **(extra or {}),  # llama.cpp : moteur et modèle jumeau dans Ollama (voir prepare_llamacpp())
         "tests": list(results),
     }
 
@@ -946,6 +1030,8 @@ def save_results(all_results: list[dict], output_path: str = "benchmark_results.
         json.dump({
             "generated_at": datetime.now().isoformat(),
             "ollama_host": OllamaClient().base_url,
+            # moteur des modèles testés (le juge est toujours dans Ollama) ; détail par modèle et par test
+            "backend": "llama.cpp" if any(r.get("backend") for r in all_results) else "ollama",
             "options": RUN_OPTIONS,
             "power": power_state(),  # au moment de l'enregistrement ; le détail est dans chaque test
             "ollama_version": OLLAMA_VERSION,
@@ -989,6 +1075,11 @@ Exemples :
     # MIGRÉ : nouvel argument, absent avant. OLLAMA_BASE était une constante figée ;
     # avec OllamaClient, il devient trivial de le rendre configurable en CLI.
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"URL du serveur Ollama (défaut : {DEFAULT_HOST})")
+    parser.add_argument("--backend", choices=["ollama", "llamacpp"], default="ollama",
+                        help="Moteur des modèles testés : ollama (défaut) ou llamacpp (presets de llama-server, "
+                             "--models = noms des presets) ; le juge reste dans Ollama")
+    parser.add_argument("--llamacpp-host", default=DEFAULT_LLAMACPP_HOST,
+                        help=f"URL de llama-server avec --backend llamacpp (défaut : {DEFAULT_LLAMACPP_HOST})")
     # Options de génération des modèles testés (voir RUN_OPTIONS) — « model » = ne pas imposer de valeur,
     # le réglage du modelfile du modèle s'applique
     parser.add_argument("--temperature", type=option_value(float), default=DEFAULT_TEMPERATURE,
@@ -1021,13 +1112,16 @@ Exemples :
         plan = {model: get_tests_by_ids(ids) for model, ids in raw_plan.items()}
         args.models = list(plan)
 
-    with OllamaClient(base_url=args.host) as client:
-        OLLAMA_VERSION = client.version()
+    # `ollama` : toujours là, pour le juge (et, par défaut, les modèles testés) ; `client` : moteur des modèles
+    # testés
+    with OllamaClient(base_url=args.host) as ollama, \
+            (LlamaCppClient(base_url=args.llamacpp_host) if args.backend == "llamacpp" else ollama) as client:
+        OLLAMA_VERSION = ollama.version()
 
         if args.list_models:
             models = list_local_models(client)
             if models:
-                print("Modèles Ollama disponibles :")
+                print("Presets llama-server disponibles :" if args.backend == "llamacpp" else "Modèles Ollama disponibles :")
                 for m in models:
                     types = ", ".join(detect_model_type(m))
                     print(f"  {m:<40} [{types}]")
@@ -1041,9 +1135,10 @@ Exemples :
 
         if not args.stream_json:
             print(f"\nOllama Benchmark — {datetime.now().strftime('%d/%m/%Y %H:%M')}")
-            print(f"Hôte : {args.host}")
+            print(f"Hôte : {args.llamacpp_host} (llama.cpp {client.version() or '?'}), juge sur {args.host}"
+                  if args.backend == "llamacpp" else f"Hôte : {args.host}")
 
-        if args.judge and not model_exists(client, args.judge):
+        if args.judge and not model_exists(ollama, args.judge):
             if args.stream_json:
                 emit_json({"event": "error", "model": None, "message": f"Juge '{args.judge}' introuvable — scoring par règles uniquement"})
             elif args.judge == DEFAULT_JUDGE:
@@ -1061,6 +1156,7 @@ Exemples :
                 client,
                 model,
                 judge_model=args.judge,
+                judge_client=ollama,
                 verbose=not args.quiet and not args.stream_json,
                 tests=plan[model] if plan else selected_tests,
                 stream_json=args.stream_json,

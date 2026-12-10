@@ -183,6 +183,26 @@ class OllamaClient:
         r.raise_for_status()
         return r.json().get("capabilities") or []
 
+    def loaded_models(self) -> list[dict[str, Any]]:
+        """Modèles chargés en mémoire (GET /api/ps) : name, size_vram (octets sur la carte graphique)…"""
+        r = self._client.get("/api/ps")
+        r.raise_for_status()
+        return r.json().get("models") or []
+
+    def unload(self, model: str) -> None:
+        """Décharge un modèle tout de suite (keep_alive 0), au lieu d'attendre OLLAMA_KEEP_ALIVE."""
+        r = self._client.post("/api/generate", json={"model": model, "keep_alive": 0})
+        r.raise_for_status()
+
+    def model_blob(self, model: str) -> str | None:
+        """Digest du GGUF principal d'un modèle (« sha256-… »), lu sur la ligne FROM de son modelfile."""
+        r = self._client.post("/api/show", json={"model": model})
+        r.raise_for_status()
+        for line in (r.json().get("modelfile") or "").splitlines():
+            if line.startswith("FROM ") and "sha256-" in line:
+                return "sha256-" + line.split("sha256-", 1)[1].strip()
+        return None
+
     def list_models(self) -> list[ModelInfo]:
         """
         Liste tous les modèles installés localement (GET /api/tags).

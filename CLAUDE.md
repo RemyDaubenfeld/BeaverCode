@@ -6,7 +6,7 @@ Ce fichier fournit des instructions à Claude Code (claude.ai/code) pour travail
 
 BeaverCode est une stack IA locale construite autour d'[Ollama](https://ollama.com) : une WebUI Nuxt pour gérer des modèles locaux et les benchmarker, plus un outil de benchmark en Python. Un harnais d'agent de codage (forké depuis OpenFox) est prévu mais pas encore intégré.
 
-**Important :** `docs/`, `harnais/`, `mcp/` et `.claude/` sont tous dans `.gitignore` — ils existent sur le disque mais ne sont **pas suivis par git**. Font partie du dépôt : `webui/`, `benchmark_tool/` (code, banque de tests, images de vision — **mais pas** ses données locales `results/` et `leaderboard*.json`, ignorées), `ollama_client.py`, `CLAUDE.md`, `README.md` et `.gitignore`. À garder en tête en raisonnant sur "ce qui a changé" via git — ces dossiers n'apparaîtront jamais dans les diffs ni le `git log`.
+**Important :** `docs/`, `harnais/`, `mcp/` et `.claude/` sont tous dans `.gitignore` — ils existent sur le disque mais ne sont **pas suivis par git**. Font partie du dépôt : `webui/`, `benchmark_tool/` (code, banque de tests, images de vision — **mais pas** ses données locales `results/` et `leaderboard*.json`, ignorées), `ollama_client.py`, `llamacpp_client.py`, `CLAUDE.md`, `README.md` et `.gitignore` (le dossier `Llama.cpp/` — conteneur llama-server et ses presets — est ignoré). À garder en tête en raisonnant sur "ce qui a changé" via git — ces dossiers n'apparaîtront jamais dans les diffs ni le `git log`.
 
 ## Commandes
 
@@ -29,6 +29,7 @@ python benchmark_tool/benchmark.py --list-models
 python benchmark_tool/benchmark.py --manifest        # manifest JSON des tests disponibles, utilisé par la WebUI
 python benchmark_tool/benchmark.py --models qwen3:8b --temperature 0.7 --num-ctx model --num-predict 2048 --seed 42  # options de génération (« model » = réglage du modelfile ; pour --seed : aléatoire)
 python benchmark_tool/benchmark.py --plan '{"qwen3:8b": ["chat_explain"], "gemma4:12b": ["code_fizzbuzz"]}'  # tests propres à chaque modèle (relance des tests ratés)
+python benchmark_tool/benchmark.py --backend llamacpp --models qwen4-35b-a3b-iq3xxs  # modèles testés dans llama-server (presets de Llama.cpp/models.ini), juge dans Ollama
 ```
 
 Il nécessite `httpx` (`pip install httpx --break-system-packages`) et parle directement à Ollama, pas via le code TypeScript de la WebUI.
@@ -39,6 +40,8 @@ Il nécessite `httpx` (`pip install httpx --break-system-packages`) et parle dir
 
 - La **gestion des modèles** (bibliothèques Ollama et HuggingFace/pull, import GGUF local, modification/copie/renommage, presets, suppression) est 100% TypeScript dans `webui/server/`, qui appelle l'API HTTP d'Ollama (`localhost:11434`) directement. Il n'y a volontairement aucun bridge Python ici — `ollama_client.py` n'est *pas* utilisé pour ça.
 - Le **benchmark** est piloté par `webui/server/services/benchmark.service.ts`, qui fait un `spawn()` de `benchmark_tool/benchmark.py` en sous-processus (variable d'env `PYTHON_BIN`, défaut `python3`) et stream son stdout (NDJSON, un événement JSON par ligne — voir `--stream-json`) vers le client. `ollama_client.py` (racine du dépôt) est un client partagé minimal utilisé uniquement par `benchmark_tool/`, exposant `list_models()` et `chat()` (dont le dernier morceau porte les durées d'Ollama : génération, chargement, lecture du prompt — utilisées pour le tok/s et le TTFT) (avec un paramètre `images=` réservé pour une catégorie de benchmark `vision` pas encore écrite).
+
+**Second moteur, llama.cpp** (pour comparer, en ligne de commande pour l'instant) : `llama-server` en mode routeur dans Docker (`Llama.cpp/`, port 11435, `LLAMACPP_BASE_URL`), un preset par modèle dans `models.ini`, pointant vers les blobs d'Ollama (montés en lecture seule : pas de copie — supprimer le modèle dans Ollama casse le preset). Intérêt : `n-cpu-moe` (experts des MoE en RAM, attention et cache KV sur le GPU), qu'Ollama ne propose pas. `llamacpp_client.py` a la même interface qu'`ollama_client.py` et traduit le format OpenAI (réflexion dans `reasoning_content`, coupée par `chat_template_kwargs.enable_thinking`, appels d'outils reçus en morceaux à recoller, durées dans `timings`, chargement mesuré via `/props?model=…` qui charge le preset). Avec `--backend llamacpp`, le **juge reste dans Ollama**, les résultats s'appellent `llama.cpp/<preset>` et portent `backend` (version, réglages du preset) et `ollama_model` (même blob dans Ollama). Le contexte est celui du preset (`ctx-size`), pas celui de la requête.
 
 Cette séparation (Nitro → Ollama direct pour la gestion des modèles, Nitro → spawn Python pour le benchmark) est une divergence volontaire par rapport à un plan initial faisant tout passer par `ollama_client.py` ; ne pas réintroduire de bridge Python pour la gestion des modèles.
 

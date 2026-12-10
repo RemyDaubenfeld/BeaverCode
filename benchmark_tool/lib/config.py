@@ -17,6 +17,10 @@ DEFAULT_JUDGE = os.getenv("BENCHMARK_JUDGE", "benchmark-judge:latest")
 # URL du serveur Ollama à interroger.
 DEFAULT_HOST = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 
+# URL de llama-server (mode routeur, conteneur Llama.cpp/), utilisé avec --backend llamacpp. Le juge, lui,
+# reste toujours dans Ollama.
+DEFAULT_LLAMACPP_HOST = os.getenv("LLAMACPP_BASE_URL", "http://localhost:11435")
+
 # Options de génération appliquées à chaque prompt de test (voir run_prompt()
 # dans benchmark.py).
 DEFAULT_TEMPERATURE = float(os.getenv("BENCHMARK_TEMPERATURE", "0.2"))
