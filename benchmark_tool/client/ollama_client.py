@@ -308,7 +308,7 @@ class OllamaClient:
 # EXEMPLE D'USAGE
 #
 # Ce bloc ne s'exécute QUE si le fichier est lancé directement
-# (`python3 ollama_client.py`), pas s'il est importé depuis un autre script
+# (`python3 -m client.ollama_client` depuis benchmark_tool/), pas s'il est importé depuis un autre script
 # (`from ollama_client import OllamaClient`). C'est la convention standard
 # Python pour ajouter un exemple/test rapide sans qu'il s'exécute par erreur
 # ailleurs.

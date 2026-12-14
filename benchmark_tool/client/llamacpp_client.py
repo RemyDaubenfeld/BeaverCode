@@ -30,7 +30,7 @@ from typing import Any, Iterator
 
 import httpx
 
-from ollama_client import ChatChunk, ModelInfo, OllamaError
+from .ollama_client import ChatChunk, ModelInfo, OllamaError
 
 DEFAULT_BASE_URL = "http://localhost:11435"
 

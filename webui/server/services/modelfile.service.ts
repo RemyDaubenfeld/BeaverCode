@@ -1,7 +1,7 @@
 import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-import { deleteModel } from './ollama.service';
+import { deleteModel, getModelsList } from './ollama.service';
 import { renameModelInComparison } from './results.service';
 import { getOllamaUrl } from './settings.service';
 
@@ -150,12 +150,21 @@ export async function* updateModel(
       if (!succeeded) throw new Error('Création du nouveau modèle non confirmée : original conservé');
       yield JSON.stringify({ status: `suppression de ${name}` }) + '\n';
       await deleteModel(name);
-      await renameModelInComparison(name, target);
+      await renameModelInComparison(name, await storedName(target));
       yield JSON.stringify({ status: 'success' }) + '\n';
     }
   } catch (error) {
     yield JSON.stringify({ status: 'error', error: errorMessage(error) }) + '\n';
   }
+}
+
+// Nom sous lequel Ollama a réellement enregistré le modèle : il met le nom (avant « : ») en minuscules et
+// ajoute « :latest » sans tag (« Qwen4:35b-Q4_K_S » → « qwen4:35b-Q4_K_S »). Le comparatif doit porter CE nom,
+// sinon la liste des modèles (comparaison exacte) ne retrouve pas la note. Repli : le nom saisi.
+async function storedName(target: string): Promise<string> {
+  const wanted = (target.includes(':') ? target : `${target}:latest`).toLowerCase();
+  const found = (await getModelsList()).find((m) => m.name.toLowerCase() === wanted);
+  return found?.name ?? target;
 }
 
 // POST /api/create en streaming : relaie les lignes NDJSON de progression d'Ollama

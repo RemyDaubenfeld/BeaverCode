@@ -2,28 +2,24 @@
 """
 Ollama Model Benchmark — outil d'évaluation automatisée des modèles locaux
 
-Usage (inchangé) :
+Usage :
     python benchmark.py --models qwen2.5-coder:7b gemma3:4b
     python benchmark.py --list-models
 """
 
 import argparse
 import json
+import math
 import os
 import re
-import sys
+import subprocess
 import time
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 
-# ollama_client.py vit à la racine du projet (partagé avec un futur backend
-# Nitro qui pourrait aussi s'en servir pour l'onglet "Gestion des modèles"),
-# pas seulement dans benchmark_tool/ — on ajoute donc explicitement le
-# dossier parent au chemin d'import.
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from ollama_client import OllamaClient, encode_image_bytes
-from llamacpp_client import LlamaCppClient
+# Clients des deux moteurs dans client/ (servent uniquement au benchmark, comme lib/)
+from client.ollama_client import OllamaClient, encode_image_bytes
+from client.llamacpp_client import LlamaCppClient
 from lib.config import (DEFAULT_JUDGE, DEFAULT_HOST, DEFAULT_LLAMACPP_HOST, DEFAULT_TEMPERATURE, DEFAULT_NUM_CTX, DEFAULT_NUM_PREDICT,
                         DEFAULT_SEED, THINKING_TIME_LIMIT_SEC)
 from lib.tests_bank import TESTS
@@ -32,6 +28,14 @@ from lib.tests_bank import TESTS
 # ses images par nom de fichier (champ "images" du test, voir load_test_images()),
 # pas par contenu inline dans tests_bank.json (JSON n'est pas fait pour du binaire).
 VISION_ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "vision")
+
+# Même dossier de runs et même comparatif que la WebUI (results.service.ts) : un run lancé en ligne de commande
+# apparaît dans l'onglet Runs et entre au comparatif, comme un run lancé depuis la WebUI.
+BENCHMARK_DIR = os.path.dirname(os.path.abspath(__file__))
+RESULTS_DIR = os.path.join(BENCHMARK_DIR, "results")
+LEADERBOARD_PATH = os.path.join(BENCHMARK_DIR, "leaderboard.json")
+# Réglages enregistrés dans Paramétrage → Benchmark (settings.service.ts), repris par défaut en ligne de commande
+WEBUI_SETTINGS_PATH = os.path.join(os.path.dirname(BENCHMARK_DIR), "webui", ".data", "settings.json")
 
 # ─── Utilitaires HTTP ────────────────────────────────────────────────────────
 # MIGRÉ : ollama_request() a disparu — remplacé partout par des appels
@@ -96,6 +100,33 @@ def power_state() -> dict:
         pass
     return {"profile": profile, "on_ac": on_ac}
 
+def memory_state() -> dict | None:
+    """Mémoire vive : {"total_gb": 32, "modules_gb": [16, 16], "speed_mts": 3200}. Les MoE et les modèles plus
+    gros que la VRAM lisent une partie de leurs poids en RAM à chaque token : la quantité, la répartition des
+    barrettes (2 identiques = dual channel complet) et la fréquence changent leur vitesse (passage le 12/12 de
+    24 Go à 2 × 16 Go DDR4-3200). Barrettes lues sans root via la base udev (`udevadm info -e`, entrées
+    MEMORY_DEVICE_* issues du SMBIOS) ; à défaut, seulement le total de /proc/meminfo."""
+    modules, speeds = [], []
+    try:
+        out = subprocess.run(["udevadm", "info", "-e"], capture_output=True, text=True, timeout=5).stdout
+        for m in re.finditer(r"^E: MEMORY_DEVICE_\d+_SIZE=(\d+)$", out, re.M):
+            modules.append(round(int(m.group(1)) / 1024**3))
+        speeds = [int(s) for s in re.findall(r"^E: MEMORY_DEVICE_\d+_CONFIGURED_SPEED_MTS=(\d+)$", out, re.M)]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if modules:
+        return {"total_gb": sum(modules), "modules_gb": modules, "speed_mts": min(speeds) if speeds else None}
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            kb = int(re.search(r"MemTotal:\s+(\d+)", f.read()).group(1))
+        # MemTotal exclut la mémoire réservée par le noyau et le firmware : 32 Go installés → ~31,1 Go
+        return {"total_gb": round(kb / 1024**2), "modules_gb": None, "speed_mts": None}
+    except (OSError, AttributeError, ValueError):
+        return None
+
+# Mémoire vive, lue une fois au début du run (main) ; enregistrée avec chaque test, voir memory_state().
+RAM: dict | None = None
+
 # Version d'Ollama : une mise à jour change llama.cpp, donc les vitesses (et parfois les réponses). Lue une
 # fois au début du run (main) ; enregistrée avec chaque test pour la même raison que le profil d'alimentation.
 OLLAMA_VERSION: str | None = None
@@ -113,8 +144,10 @@ BACKEND: dict | None = None
 
 def with_conditions(entry: dict) -> dict:
     """Ajoute à une entrée de résultat les conditions de mesure : profil d'alimentation au moment du test et
-    moteur — version d'Ollama, ou llama.cpp avec sa version et les réglages du preset (avant son émission)."""
+    moteur — version d'Ollama, ou llama.cpp avec sa version et les réglages du preset (avant son émission) —
+    et mémoire vive (memory_state())."""
     entry["power"] = power_state()
+    entry["ram"] = RAM
     entry["ollama_version"] = None if BACKEND else OLLAMA_VERSION
     if BACKEND:
         entry["backend"] = BACKEND
@@ -190,7 +223,7 @@ def run_prompt(
 
     # eval_count et tokens_per_second ne sont disponibles que sur le dernier
     # chunk (celui avec done=True) — voir la docstring de ChatChunk dans
-    # ollama_client.py
+    # client/ollama_client.py
     eval_count = final_chunk.eval_count if final_chunk and final_chunk.eval_count else 0
     if timed_out:
         eval_count = chunk_count  # pas de chunk final : estimation par le nombre de morceaux reçus
@@ -381,6 +414,15 @@ def score_rag(response: str, test: dict) -> tuple[int, str, str]:
     strengths = f"trouvé : {', '.join(found)}" if found else ""
     return score, strengths, " ; ".join(weaknesses)
 
+def score_rules_only(response: str, rules: list[str]) -> tuple[int, str, str]:
+    """Tests marqués `rules_only` (lecture de captures et de documents scannés, ajoutés le 14/12) : la réponse
+    se vérifie fait par fait, et le juge, qui ne voit pas l'image, notait faux même une lecture parfaite
+    (essai sur gemma4:e4b : formulaire 5/5 aux règles, 2/5 au juge). Mêmes règles que les tests rag
+    (« a|b », sans accents ni espaces de milliers, voir rag_hits())."""
+    found, missing = rag_hits(normalize_rag(response), rules)
+    score = max(1, round(5 * len(found) / len(rules))) if rules else 3
+    return score, f"trouvé : {', '.join(found)}" if found else "", f"manque : {', '.join(missing)}" if missing else ""
+
 def score_with_judge(
     client: OllamaClient,
     judge_model: str,
@@ -461,22 +503,18 @@ ALWAYS_INCLUDED_CATEGORIES = [
     "thinking",  # écarté ensuite pour les modèles sans la capacité « thinking » (REQUIRED_CAPABILITY)
 ]
 
-def get_tests_for_model(model_name: str) -> list[dict]:
-    types = detect_model_type(model_name)
-    selected = []
-    for t in types:
-        selected.extend(TESTS.get(t, []))
-    for category in ALWAYS_INCLUDED_CATEGORIES:
-        for t in TESTS.get(category, []):
-            if t not in selected:
-                selected.append(t)
-    return selected
+def all_tests() -> list[dict]:
+    """Tous les tests de la banque : sélection par défaut sans --tests ni --plan (14/12). L'ancienne
+    auto-détection par le nom du modèle (get_tests_for_model()) oubliait security, code_style et rag : un run
+    en ligne de commande n'était pas comparable à un run de la WebUI. Les tests dont le modèle n'a pas la
+    capacité (vision, outils, réflexion) sont écartés ensuite dans benchmark_model()."""
+    return [t for tests in TESTS.values() for t in tests]
 
 # ─── Sélection manuelle de tests (UI) ────────────────────────────────────────
 
 def get_tests_by_ids(ids: list[str]) -> list[dict]:
     """Sélection explicite de tests par id, utilisée quand --tests est fourni
-    (au lieu de l'auto-détection get_tests_for_model())."""
+    (au lieu de tous les tests, all_tests())."""
     wanted = set(ids)
     selected = []
     for tests in TESTS.values():
@@ -594,9 +632,15 @@ def normalize_answer(text: str) -> str:
     return re.sub(r"[^0-9A-Za-z]", "", text).upper()
 
 def extract_answer(response: str) -> str | None:
-    """Réponse finale = DERNIÈRE ligne « ANSWER: … » (le modèle peut en écrire une provisoire avant de se corriger)."""
-    matches = re.findall(r"ANSWER\s*\**\s*:\s*\**\s*(.+)", response, flags=re.IGNORECASE)
-    return normalize_answer(matches[-1]) if matches else None
+    """Réponse finale = DERNIÈRE ligne « ANSWER: … » (le modèle peut en écrire une provisoire avant de se corriger).
+    Les espaces autour du « : » ne franchissent pas de fin de ligne, et un « Answer: » sans rien derrière ne
+    compte pas : sinon « ### Final Answer: » suivi de « ANSWER: 18 » à la ligne d'après donnait « ANSWER18 »,
+    compté faux (bug trouvé le 12/12, 19 passages touchés depuis le 21/11). Le `.*` gourmand en tête prend le
+    dernier « ANSWER: » d'une ligne qui en contient plusieurs (« Final Answer: ANSWER: 18 »)."""
+    matches = re.findall(r"^.*ANSWER[ \t]*\**[ \t]*:[ \t]*\**[ \t]*(\S.*)$", response, flags=re.IGNORECASE | re.MULTILINE)
+    answers = [normalize_answer(m) for m in matches]
+    answers = [a for a in answers if a]  # « **Answer:** ** » : rien d'exploitable sur la ligne
+    return answers[-1] if answers else None
 
 def describe_pass(label: str, passed: dict) -> str:
     if "error" in passed:
@@ -720,7 +764,7 @@ def latency_summary(tests: list[dict]) -> tuple[float | None, float | None]:
         return None, load_max
     mid = len(ttfts) // 2
     median = ttfts[mid] if len(ttfts) % 2 else (ttfts[mid - 1] + ttfts[mid]) / 2
-    return round(median, 3), load_max
+    return js_round(median, 3), load_max  # arrondi de Math.round : même valeur que la WebUI
 
 def prepare_llamacpp(client: LlamaCppClient, judge_client: OllamaClient | None, preset: str, tests: list[dict],
                      model: str, stream_json: bool) -> dict:
@@ -804,7 +848,7 @@ def benchmark_model(
         return None
 
     if tests is None:
-        tests = get_tests_for_model(target)
+        tests = all_tests()
     detected_types = detect_model_type(target)
 
     extra = None
@@ -937,6 +981,11 @@ def benchmark_model(
             final_score, strengths, weaknesses = score_rag(response, test)
             rule_score = final_score
             judge_result = None
+        elif test.get("rules_only"):
+            # faits exacts à relever dans une image : règles seules, sans juge (voir score_rules_only())
+            final_score, strengths, weaknesses = score_rules_only(response, checks["rules"])
+            rule_score = final_score
+            judge_result = None
         else:
             rule_score, missing = score_rules(response, checks["rules"])
 
@@ -1035,10 +1084,88 @@ def save_results(all_results: list[dict], output_path: str = "benchmark_results.
             "options": RUN_OPTIONS,
             "power": power_state(),  # au moment de l'enregistrement ; le détail est dans chaque test
             "ollama_version": OLLAMA_VERSION,
+            "ram": RAM,
             "models": all_results
         }, f, ensure_ascii=False, indent=2)
     if not quiet:
         print(f"\n  Résultats sauvegardés : {output_path}")
+
+# ─── Comparatif (leaderboard.json) ───────────────────────────────────────────
+# Portage de mergeModelResult() / syncLeaderboardFromRun() de results.service.ts : la WebUI fusionne ses propres
+# runs à la fin (run.post.ts) ; un run lancé en ligne de commande est fusionné ici. Garder les deux identiques.
+
+LEADERBOARD_VERDICTS = {5: "Excellent", 4: "Bon", 3: "Passable", 2: "Insuffisant", 1: "Inutilisable"}
+
+def js_round(value: float, digits: int = 0) -> float:
+    """Arrondi de Math.round (moitié vers le haut), pas celui de round() (moitié vers le pair) : mêmes valeurs
+    que la WebUI."""
+    factor = 10 ** digits
+    return math.floor(value * factor + 0.5) / factor
+
+def is_error_test(test: dict) -> bool:
+    # runs antérieurs au champ `error` : l'erreur ne se voit qu'au « ERREUR » de response_preview
+    if test.get("error") is not None:
+        return bool(test["error"])
+    return (test.get("response_preview") or "").startswith("ERREUR")
+
+def merge_model_result(existing: dict | None, incoming: dict) -> dict:
+    """Fusion au niveau du test : un test déjà présent (même test_id) est remplacé, un test inédit ajouté, les
+    autres gardés. Les tests en erreur n'entrent pas (mesures manquantes, pas des 0/5)."""
+    tests_by_id: dict[str, dict] = {}
+    for t in (existing or {}).get("tests", []) + incoming["tests"]:
+        if not is_error_test(t):
+            tests_by_id[t["test_id"]] = t
+    tests = list(tests_by_id.values())
+    total = len(tests)
+    avg_score = js_round(sum(t["score"] for t in tests) / total, 2) if total else 0
+    total_tokens = sum(t.get("tokens") or 0 for t in tests)
+    total_time = sum(t.get("elapsed_sec") or 0 for t in tests)
+    ttft, load = latency_summary(tests)
+    merged = {
+        "model": incoming["model"],
+        "detected_types": incoming.get("detected_types"),
+        "judge_model": incoming.get("judge_model"),
+        "timestamp": max(incoming["timestamp"], existing["timestamp"]) if existing else incoming["timestamp"],
+        "avg_score": avg_score,
+        "avg_tokens_per_sec": js_round(total_tokens / total_time, 1) if total_time > 0 else 0,
+        "median_ttft_sec": ttft,
+        "load_sec": load,
+        "total_tests": total,
+        "verdict": LEADERBOARD_VERDICTS.get(int(js_round(avg_score)), "Passable"),
+    }
+    # llama.cpp : moteur et même modèle dans Ollama, pour l'affichage du fournisseur et de l'état installé
+    if incoming.get("backend"):
+        merged["backend"] = incoming["backend"]
+        merged["ollama_model"] = incoming.get("ollama_model")
+    merged["tests"] = tests
+    return merged
+
+def sync_leaderboard(all_results: list[dict]) -> None:
+    try:
+        with open(LEADERBOARD_PATH, encoding="utf-8") as f:
+            leaderboard = json.load(f)
+    except FileNotFoundError:
+        leaderboard = {}  # la WebUI le reconstruira depuis les runs si besoin
+    for result in all_results:
+        merged = merge_model_result(leaderboard.get(result["model"]), result)
+        if merged["total_tests"]:  # que des erreurs : pas d'entrée vide
+            leaderboard[result["model"]] = merged
+    with open(LEADERBOARD_PATH, "w", encoding="utf-8") as f:
+        f.write(json.dumps(leaderboard, ensure_ascii=False, indent=2) + "\n")
+
+def webui_benchmark_settings() -> tuple[dict, str | None]:
+    """(options de génération, juge) enregistrés dans Paramétrage → Benchmark ; ({}, None) sans fichier."""
+    try:
+        with open(WEBUI_SETTINGS_PATH, encoding="utf-8") as f:
+            settings = json.load(f)
+    except (OSError, ValueError):
+        return {}, None
+    return settings.get("benchmark_options") or {}, settings.get("default_judge")
+
+def default_output_path() -> str:
+    """results/run_<date UTC>.json, même nom que les runs de la WebUI (runBenchmarkStream())."""
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S-%f")[:-3]
+    return os.path.join(RESULTS_DIR, f"run_{stamp}Z.json")
 
 # ─── CLI ─────────────────────────────────────────────────────────────────────
 
@@ -1049,7 +1176,7 @@ def option_value(cast):
     return parse
 
 def main():
-    global OLLAMA_VERSION  # lue une fois au début du run, voir with_conditions()
+    global OLLAMA_VERSION, RAM  # lues une fois au début du run, voir with_conditions()
     parser = argparse.ArgumentParser(
         description="Benchmark automatisé de modèles Ollama",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1062,10 +1189,22 @@ Exemples :
         """
     )
     parser.add_argument("--models", nargs="+", help="Modèles à tester (ex: qwen2.5-coder:7b gemma3:4b)")
-    parser.add_argument("--judge", default=DEFAULT_JUDGE, help=f"Modèle juge (défaut : {DEFAULT_JUDGE})")
+    # Défauts en ligne de commande = réglages de la WebUI (Paramétrage → Benchmark), sinon lib/config.py :
+    # un run lancé ici est mesuré dans les mêmes conditions qu'un run lancé depuis la WebUI. Une clé présente
+    # à null dans les réglages veut dire « réglage du modèle » (comme « model » en ligne de commande).
+    webui_options, webui_judge = webui_benchmark_settings()
+    default_judge = webui_judge or DEFAULT_JUDGE
+    defaults = {"temperature": DEFAULT_TEMPERATURE, "num_ctx": DEFAULT_NUM_CTX, "num_predict": DEFAULT_NUM_PREDICT,
+                "seed": DEFAULT_SEED}
+    defaults.update({k: v for k, v in webui_options.items() if k in defaults})
+    if defaults["num_predict"] is None:
+        defaults["num_predict"] = DEFAULT_NUM_PREDICT
+    shown = lambda key: "model" if defaults[key] is None else defaults[key]  # noqa: E731
+    parser.add_argument("--judge", default=default_judge, help=f"Modèle juge (défaut : {default_judge})")
     parser.add_argument("--no-judge", action="store_true", help="Désactive le juge LLM (scoring par règles uniquement)")
-    parser.add_argument("--tests", help="IDs de tests à lancer, séparés par des virgules (défaut : auto-détection par modèle)")
-    parser.add_argument("--output", default="benchmark_results.json", help="Fichier JSON de sortie")
+    parser.add_argument("--tests", help="IDs de tests à lancer, séparés par des virgules (défaut : tous)")
+    parser.add_argument("--output", help="Fichier JSON de sortie (défaut : benchmark_tool/results/run_<date>.json, "
+                                         "visible dans l'onglet Runs, et résultats fusionnés au comparatif)")
     parser.add_argument("--list-models", action="store_true", help="Liste les modèles Ollama disponibles")
     # --manifest : dump JSON des catégories/tests (+ recommandations si --models
     # fourni) sans lancer d'inférence — consommé par la WebUI, voir build_manifest().
@@ -1082,17 +1221,21 @@ Exemples :
                         help=f"URL de llama-server avec --backend llamacpp (défaut : {DEFAULT_LLAMACPP_HOST})")
     # Options de génération des modèles testés (voir RUN_OPTIONS) — « model » = ne pas imposer de valeur,
     # le réglage du modelfile du modèle s'applique
-    parser.add_argument("--temperature", type=option_value(float), default=DEFAULT_TEMPERATURE,
-                        help=f"Température des modèles testés, ou « model » (défaut : {DEFAULT_TEMPERATURE})")
-    parser.add_argument("--num-ctx", type=option_value(int), default=DEFAULT_NUM_CTX,
-                        help=f"Taille du contexte, ou « model » (défaut : {DEFAULT_NUM_CTX})")
+    parser.add_argument("--temperature", type=option_value(float), default=defaults["temperature"],
+                        help=f"Température des modèles testés, ou « model » (défaut : {shown('temperature')})")
+    parser.add_argument("--num-ctx", type=option_value(int), default=defaults["num_ctx"],
+                        help=f"Taille du contexte, ou « model » (défaut : {shown('num_ctx')})")
     parser.add_argument("--plan", help='Tests par modèle en JSON, ex. \'{"qwen3:8b": ["code_fizzbuzz"], "gemma4:12b": ["chat_explain"]}\' (remplace --models/--tests)')
-    parser.add_argument("--seed", type=option_value(int), default=DEFAULT_SEED,
-                        help=f"Graine du tirage aléatoire des modèles testés, ou « model » = aléatoire (défaut : {DEFAULT_SEED})")
-    parser.add_argument("--num-predict", type=int, default=DEFAULT_NUM_PREDICT,
-                        help=f"Nombre max de tokens générés par réponse (défaut : {DEFAULT_NUM_PREDICT})")
+    parser.add_argument("--seed", type=option_value(int), default=defaults["seed"],
+                        help=f"Graine du tirage aléatoire des modèles testés, ou « model » = aléatoire (défaut : {shown('seed')})")
+    parser.add_argument("--num-predict", type=int, default=defaults["num_predict"],
+                        help=f"Nombre max de tokens générés par réponse (défaut : {defaults['num_predict']})")
 
     args = parser.parse_args()
+    # Sans --output : un fichier par run dans results/ et fusion au comparatif à la fin. Avec --output (la WebUI
+    # le passe toujours) : pas de fusion ici, la WebUI fait la sienne (syncLeaderboardFromRun()).
+    sync_at_end = args.output is None
+    args.output = args.output or default_output_path()
     RUN_OPTIONS.update(temperature=args.temperature, num_ctx=args.num_ctx, num_predict=args.num_predict, seed=args.seed)
 
     if args.manifest:
@@ -1117,6 +1260,7 @@ Exemples :
     with OllamaClient(base_url=args.host) as ollama, \
             (LlamaCppClient(base_url=args.llamacpp_host) if args.backend == "llamacpp" else ollama) as client:
         OLLAMA_VERSION = ollama.version()
+        RAM = memory_state()
 
         if args.list_models:
             models = list_local_models(client)
@@ -1170,6 +1314,11 @@ Exemples :
                 # modèles déjà testés restent sur disque et n'ont pas besoin
                 # d'être relancés.
                 save_results(all_results, args.output, quiet=True)
+
+    if all_results and sync_at_end:
+        sync_leaderboard(all_results)
+        if not args.quiet and not args.stream_json:
+            print("  Comparatif mis à jour (leaderboard.json)")
 
     if all_results:
         if args.stream_json:

@@ -143,6 +143,9 @@ function mergeModelResult(existing: BenchmarkRunModelResult | undefined, incomin
     load_sec: loadSec,
     total_tests: totalTests,
     verdict: VERDICT_BY_SCORE[Math.round(avgScore)] ?? 'Passable',
+    // llama.cpp : moteur et même modèle dans Ollama (affichage du fournisseur, état « installé »).
+    // Même fusion côté Python pour les runs lancés en ligne de commande (merge_model_result()).
+    ...(incoming.backend ? { backend: incoming.backend, ollama_model: incoming.ollama_model ?? null } : {}),
     tests,
   };
 }
@@ -202,8 +205,13 @@ export async function deleteModelFromComparison(model: string): Promise<void> {
 export async function renameModelInComparison(oldName: string, newName: string): Promise<void> {
   const leaderboard = await readLeaderboard();
   const entry = leaderboard[oldName];
-  if (!entry) return;
-  delete leaderboard[oldName];
-  leaderboard[newName] = { ...entry, model: newName };
+  // résultats llama.cpp du même fichier de modèle : leur lien vers Ollama suit aussi le nouveau nom
+  const twins = Object.values(leaderboard).filter((m) => m.ollama_model === oldName);
+  if (!entry && !twins.length) return;
+  for (const m of twins) m.ollama_model = newName;
+  if (entry) {
+    delete leaderboard[oldName];
+    leaderboard[newName] = { ...entry, model: newName };
+  }
   await writeLeaderboard(leaderboard);
 }

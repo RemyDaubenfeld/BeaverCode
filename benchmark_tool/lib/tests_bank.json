@@ -560,6 +560,95 @@
       "images": [
         "vision_count.jpg"
       ]
+    },
+    {
+      "id": "vision_screen_traceback",
+      "label": "Capture de terminal (stack trace)",
+      "prompt": "This is a screenshot of a terminal. Give the exact error type and message, the file and line where it is raised, and the most likely cause, using everything visible on the screen.",
+      "checks": {
+        "rules": [
+          "KeyError",
+          "customer_id",
+          "totals.py",
+          "42",
+          "build_totals",
+          "client_id"
+        ],
+        "judge_criteria": ""
+      },
+      "expected_answer": "KeyError: 'customer_id', raised in /srv/facturo/billing/totals.py, line 42, in build_totals (key = row[\"customer_id\"]). Likely cause: the CSV header printed by `head -1` is date;client_id;produit;quantite;prix_unitaire — the column is named client_id, not customer_id, so the code looks up a column that does not exist.",
+      "images": [
+        "vision_screen_traceback.png"
+      ],
+      "rules_only": true
+    },
+    {
+      "id": "vision_screen_code",
+      "label": "Capture de code (transcription exacte)",
+      "prompt": "Transcribe the function average_rating from this screenshot exactly (code only, keep the indentation), then explain its bug in 2-3 sentences.",
+      "checks": {
+        "rules": [
+          "def average_rating(reviews: list[dict]) -> float:",
+          "range(1",
+          "total += reviews[i][\"rating\"]",
+          "round(total / len(reviews)",
+          "first review|first element|first item|first rating|index 0|premier"
+        ],
+        "judge_criteria": ""
+      },
+      "expected_answer": "def average_rating(reviews: list[dict]) -> float:\n    \"\"\"Moyenne des notes (1 à 5), arrondie au dixième.\"\"\"\n    total = 0\n    for i in range(1, len(reviews)):\n        total += reviews[i][\"rating\"]\n    return round(total / len(reviews), 1)\n\nBug: the loop starts at index 1, so the first review is skipped while the sum is still divided by len(reviews) — the average is too low. It also raises ZeroDivisionError on an empty list.",
+      "images": [
+        "vision_screen_code.png"
+      ],
+      "rules_only": true
+    },
+    {
+      "id": "vision_screen_form",
+      "label": "Capture d'interface (formulaire)",
+      "prompt": "This is a screenshot of a settings form. List every field with its current value, say which checkboxes are checked and which are not, quote the error message exactly, and say which button is disabled.",
+      "checks": {
+        "rules": [
+          "atelier-02",
+          "8743",
+          "45",
+          "ops@atelier02",
+          "Adresse e-mail invalide",
+          "domaine incomplet",
+          "14",
+          "Chiffrer les archives",
+          "Enregistrer"
+        ],
+        "judge_criteria": ""
+      },
+      "expected_answer": "Nom du serveur: atelier-02 · Port: 8743 · Délai d'expiration (secondes): 45 · E-mail d'alerte: ops@atelier02 (in error) · Nombre de sauvegardes conservées: 14. Checked: 'Activer la sauvegarde nocturne (02:30)'; not checked: 'Chiffrer les archives'. Error message under the e-mail field: « Adresse e-mail invalide : domaine incomplet ». Disabled button: Enregistrer (Annuler is enabled).",
+      "images": [
+        "vision_screen_form.png"
+      ],
+      "rules_only": true
+    },
+    {
+      "id": "vision_scan_invoice",
+      "label": "Document scanné (facture)",
+      "prompt": "This is a scanned invoice. Extract it as JSON with the keys invoice_number, date, due_date, supplier, customer, lines (description, quantity, unit_price, total), total_ht, vat_rate, vat_amount, total_ttc. Copy every value as a string, exactly as printed (keep the number format).",
+      "checks": {
+        "rules": [
+          "F-2026-0417",
+          "18/11/2026",
+          "18/12/2026",
+          "Kervella",
+          "Lemoal",
+          "1 236",
+          "377",
+          "1 708",
+          "1 878"
+        ],
+        "judge_criteria": ""
+      },
+      "expected_answer": "{\"invoice_number\": \"F-2026-0417\", \"date\": \"18/11/2026\", \"due_date\": \"18/12/2026\", \"supplier\": \"Menuiserie Kervella SARL, 12 rue des Tanneurs, 29200 Brest\", \"customer\": \"Cabinet Lemoal, 4 place Saint-Louis, 29200 Brest\", \"lines\": [{\"description\": \"Porte intérieure chêne 83 cm, pose comprise\", \"quantity\": \"3\", \"unit_price\": \"412,00 €\", \"total\": \"1 236,00 €\"}, {\"description\": \"Plinthes chêne (mètre linéaire)\", \"quantity\": \"26\", \"unit_price\": \"14,50 €\", \"total\": \"377,00 €\"}, {\"description\": \"Déplacement et évacuation des déchets\", \"quantity\": \"1\", \"unit_price\": \"95,00 €\", \"total\": \"95,00 €\"}], \"total_ht\": \"1 708,00 €\", \"vat_rate\": \"10 %\", \"vat_amount\": \"170,80 €\", \"total_ttc\": \"1 878,80 €\"}",
+      "images": [
+        "vision_scan_invoice.jpg"
+      ],
+      "rules_only": true
     }
   ],
   "thinking": [

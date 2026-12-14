@@ -52,11 +52,29 @@ export function slowPower(power) {
   return !!power && ((power.profile != null && power.profile !== 'performance') || power.on_ac === false)
 }
 
+// Mémoire vive enregistrée avec un test (memory_state() dans benchmark.py) : elle change la vitesse des MoE et
+// des modèles plus gros que la VRAM. Absente = test antérieur au 12/12, tous faits avec 24 Go (16 Go DDR4-3200 +
+// 8 Go DDR4-2400 : tout à 2400 MT/s, et 8 Go en simple canal).
+export function formatRam(ram) {
+  if (!ram?.total_gb) return 'RAM non enregistrée (test antérieur au 12/12 : 24 Go = 16 + 8 Go, 2400 MT/s)'
+  const modules = ram.modules_gb?.length
+    ? new Set(ram.modules_gb).size === 1
+      ? ` (${ram.modules_gb.length} × ${ram.modules_gb[0]} Go`
+      : ` (${ram.modules_gb.join(' + ')} Go`
+    : null
+  const speed = ram.speed_mts ? `, ${ram.speed_mts} MT/s` : ''
+  return `RAM ${ram.total_gb} Go${modules ? `${modules}${speed})` : speed ? ` (${speed.slice(2)})` : ''}`
+}
+
 export function speedTooltip(test) {
   const warn = slowPower(test.power) ? '\nMesurée hors mode performance sur secteur : vitesse plus basse, pas comparable.' : ''
-  // version d'Ollama absente = test antérieur à son enregistrement (25/11, passage de 0.31.1 à 0.40.18)
-  const version = test.ollama_version ? `Ollama ${test.ollama_version}` : 'version d\'Ollama non enregistrée (test antérieur)'
-  return `Réglages : ${formatRunOptions(test.options)}\n${formatPower(test.power)} · ${version}${warn}`
+  // test llama.cpp (backend présent) : version et réglages du preset qui changent la vitesse ; sinon version
+  // d'Ollama (absente = test antérieur à son enregistrement, 25/11, passage de 0.31.1 à 0.40.18)
+  const preset = test.backend?.preset ?? {}
+  const version = test.backend
+    ? [`llama.cpp ${test.backend.version ?? '(version inconnue)'}`, preset['n-cpu-moe'] && `n-cpu-moe ${preset['n-cpu-moe']}`, preset['ctx-size'] && `contexte ${preset['ctx-size']}`].filter(Boolean).join(' · ')
+    : test.ollama_version ? `Ollama ${test.ollama_version}` : 'version d\'Ollama non enregistrée (test antérieur)'
+  return `Réglages : ${formatRunOptions(test.options)}\n${formatPower(test.power)} · ${version}\n${formatRam(test.ram)}${warn}`
 }
 
 // Réglages de génération d'un run / d'un test (voir RUN_OPTIONS dans benchmark.py) → texte court.

@@ -96,7 +96,7 @@ const navigation = [
   { name: 'Modèles', href: '/models', icon: CircleStackIcon },
   { name: 'Benchmark', href: '/benchmark', icon: ChartBarIcon },
   { name: 'Paramètrage', href: '/settings', icon: WrenchScrewdriverIcon},
-  { name: 'MCP', href: '/mcp', icon: ServerIcon},
+  { name: 'Plugins', href: '/plugins', icon: ServerIcon},
   { name: 'Logs', href: '/logs', icon: ExclamationCircleIcon }
 ]
 

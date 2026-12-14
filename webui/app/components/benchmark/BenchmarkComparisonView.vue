@@ -172,7 +172,8 @@
         <div v-for="m in filteredComparison" :key="m.model" class="rounded-bc border border-bc-border bg-bc-surface-alt px-3 py-2">
           <div class="flex items-center justify-between text-sm mb-1.5">
             <span class="flex min-w-0 items-center gap-2">
-              <span class="font-mono text-bc-text-primary truncate">{{ m.model }}</span>
+              <span class="font-mono text-bc-text-primary truncate" :title="m.model">{{ displayName(m.model) }}</span>
+              <span class="shrink-0 rounded-bc border border-bc-border px-1.5 text-[11px] text-bc-text-secondary" :title="providerTitle(m)">{{ providerOf(m.model) }}</span>
               <span v-if="!isInstalled(m.model)" class="shrink-0 rounded-bc border border-bc-border px-1.5 text-[11px] text-bc-text-secondary" title="Supprimé d'Ollama : résultats gardés pour l'historique, plus de tests possibles">désinstallé</span>
             </span>
             <span class="flex items-center gap-2">
@@ -233,7 +234,8 @@
                     :class="entry.rank === 1 ? 'font-semibold text-bc-orange-light' : 'text-bc-text-secondary'"
                     :title="entry.rank === 1 ? `Meilleur modèle en ${group.label}` : `${entry.rank}e en ${group.label}`"
                   >#{{ entry.rank }}</span>
-                  <span class="truncate font-mono text-bc-text-secondary" :title="entry.model">{{ entry.model }}</span>
+                  <span class="truncate font-mono text-bc-text-secondary" :title="entry.model">{{ displayName(entry.model) }}</span>
+                  <span class="shrink-0 rounded-bc border border-bc-border px-1.5 text-[11px] text-bc-text-secondary" :title="providerTitle(comparisonByName[entry.model])">{{ providerOf(entry.model) }}</span>
                   <span v-if="!isInstalled(entry.model)" class="shrink-0 rounded-bc border border-bc-border px-1.5 text-[11px] text-bc-text-secondary">désinstallé</span>
                 </span>
                 <span class="shrink-0 whitespace-nowrap flex items-center gap-1.5">
@@ -297,7 +299,32 @@ watch(capabilityFilter, () => { subcategoryFilter.value = null })
 const modelSearch = ref('')
 // modèles supprimés d'Ollama : gardés au comparatif pour l'historique, masqués par défaut
 const showUninstalled = ref(false)
-const isInstalled = (name) => !modelList.value || modelList.value.some((m) => m.name === name)
+// Fournisseur d'un résultat : les modèles testés dans llama.cpp s'appellent « llama.cpp/<preset> » (benchmark.py
+// --backend llamacpp) ; tout le reste vient d'Ollama. Le nom est affiché sans ce préfixe, le badge le remplace.
+const LLAMACPP_PREFIX = 'llama.cpp/'
+const isLlamacpp = (name) => name.startsWith(LLAMACPP_PREFIX)
+const providerOf = (name) => (isLlamacpp(name) ? 'llama.cpp' : 'Ollama')
+const displayName = (name) => (isLlamacpp(name) ? name.slice(LLAMACPP_PREFIX.length) : name)
+const comparisonByName = computed(() => Object.fromEntries(comparison.value.map((m) => [m.model, m])))
+function providerTitle(m) {
+  if (!m || !isLlamacpp(m.model)) return 'Testé dans Ollama'
+  const preset = m.backend?.preset ?? {}
+  const parts = [`Testé dans llama.cpp${m.backend?.version ? ` ${m.backend.version}` : ''}`]
+  if (preset['n-cpu-moe']) parts.push(`n-cpu-moe ${preset['n-cpu-moe']}`)
+  if (preset['ctx-size']) parts.push(`contexte ${preset['ctx-size']}`)
+  if (m.ollama_model) parts.push(`même modèle dans Ollama : ${m.ollama_model}`)
+  return parts.join(' · ')
+}
+// Un preset llama.cpp lit le fichier d'un modèle d'Ollama (ollama_model) : il est « installé » tant que ce
+// modèle l'est. Sans modèle jumeau connu (GGUF hors d'Ollama), on ne peut pas savoir : considéré installé.
+const isInstalled = (name) => {
+  if (!modelList.value) return true
+  if (isLlamacpp(name)) {
+    const twin = comparisonByName.value[name]?.ollama_model
+    return !twin || modelList.value.some((m) => m.name === twin)
+  }
+  return modelList.value.some((m) => m.name === name)
+}
 const uninstalledCount = computed(() => comparison.value.filter((m) => !isInstalled(m.model)).length)
 
 const suggestions = computed(() => computeSuggestions(comparison.value, modelList.value))

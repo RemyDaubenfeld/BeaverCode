@@ -51,6 +51,7 @@
                   <p v-if="test.images?.length"><span class="text-bc-text-secondary">Images :</span> {{ test.images.join(', ') }}</p>
                   <p v-if="test.passages?.length"><span class="text-bc-text-secondary">Extraits ({{ test.passages.length }}) :</span> <span class="whitespace-pre-wrap">{{ test.passages.join('\n---\n') }}</span></p>
                   <p v-if="test.checks?.forbidden?.length"><span class="text-bc-text-secondary">Interdits :</span> {{ test.checks.forbidden.join(', ') }}</p>
+                  <p v-if="test.rules_only"><span class="text-bc-text-secondary">Notation :</span> mots-clés seuls, sans juge</p>
                   <p v-if="test.expect_refusal"><span class="text-bc-text-secondary">Réponse attendue :</span> refus (information absente des extraits)</p>
                 </div>
               </details>
@@ -143,6 +144,12 @@
         </label>
       </template>
 
+      <!-- rag : déjà noté par règles seules ; tool_calling et thinking ont leur propre notation -->
+      <label v-if="!['rag', 'tool_calling', 'thinking'].includes(form.category)" class="flex items-center gap-2 text-xs text-bc-text-secondary mb-3">
+        <input v-model="form.rulesOnly" type="checkbox" class="accent-bc-orange" />
+        Noter par les mots-clés seuls, sans juge (faits exacts, « a|b » accepté)
+      </label>
+
       <label v-if="form.category === 'vision'" class="block text-xs text-bc-text-secondary mb-3">
         Images (noms de fichiers, séparés par des virgules)
         <input v-model="form.images" type="text" placeholder="portrait_1.jpg, paysage_1.jpg" class="mt-1 w-full px-2 py-1.5 rounded-bc bg-bc-surface-alt border border-bc-border text-sm text-bc-text-primary font-mono" />
@@ -226,6 +233,7 @@ const emptyForm = () => ({
   passages: '',
   forbidden: '',
   expectRefusal: false,
+  rulesOnly: false,
 })
 
 const form = reactive(emptyForm())
@@ -268,6 +276,7 @@ function startEdit(categoryId, test) {
     passages: (test.passages ?? []).join('\n---\n'),
     forbidden: (test.checks?.forbidden ?? []).join(', '),
     expectRefusal: !!test.expect_refusal,
+    rulesOnly: !!test.rules_only,
   })
   formError.value = ''
   view.value = 'form'
@@ -306,6 +315,7 @@ async function submit() {
     ...(tools ? { tools } : {}),
     ...(form.expectedTool.trim() ? { expected_tool: form.expectedTool.trim() } : {}),
     ...(form.expectedAnswer.trim() ? { expected_answer: form.expectedAnswer.trim() } : {}),
+    ...(form.rulesOnly && !['rag', 'tool_calling', 'thinking'].includes(form.category) ? { rules_only: true } : {}),
     ...(form.category === 'vision' && form.images.trim()
       ? { images: form.images.split(',').map((f) => f.trim()).filter(Boolean) }
       : {}),

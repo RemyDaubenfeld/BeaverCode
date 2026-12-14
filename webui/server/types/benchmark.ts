@@ -9,6 +9,7 @@ export interface TestBankEntry {
   }
   passages?: string[] // tests « rag » : extraits de documents envoyés comme AnythingLLM le fait
   expect_refusal?: boolean // tests « rag » : information absente, seule la phrase de refus est juste
+  rules_only?: boolean // noté par les mots-clés seuls, sans juge (faits exacts à lire dans une image, 14/12)
   tools?: unknown[]
   expected_tool?: string
   expected_answer?: string
@@ -99,7 +100,17 @@ export interface BenchmarkRunModelResult {
   load_sec?: number | null
   total_tests: number
   verdict: string
+  // présents si le modèle a été testé dans llama.cpp (--backend llamacpp) ; absents = Ollama
+  backend?: BenchmarkBackend | null
+  ollama_model?: string | null // même fichier de modèle dans Ollama, s'il y est
   tests: BenchmarkTestResult[]
+}
+
+// Moteur d'un test llama.cpp : version et réglages du preset (ctx-size, n-cpu-moe…), voir prepare_llamacpp()
+export interface BenchmarkBackend {
+  name: string
+  version: string | null
+  preset: Record<string, string>
 }
 
 export interface BenchmarkRunFile {

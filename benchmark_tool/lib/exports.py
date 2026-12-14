@@ -11,7 +11,7 @@ lit benchmark_results_merged.json directement.
 Porté depuis Local-LLM-Comparator-main/a-porter/src/exports.py, adapté au
 schéma réel de benchmark.py — stdlib `csv`/`io` uniquement (pas de pandas),
 cohérent avec l'absence de dépendance lourde dans ce dossier (seul httpx
-est utilisé, par ollama_client.py).
+est utilisé, par client/ollama_client.py).
 """
 
 from __future__ import annotations
